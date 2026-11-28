@@ -53,6 +53,7 @@ struct OverlayContentView: View {
     private var draggableContent: some View {
         if preferences.overlayLocked || isSettingsPreview {
             content
+                .allowsHitTesting(false)
         } else {
             content
                 .contentShape(Rectangle())
@@ -171,22 +172,6 @@ private struct LatestSubtitleView: View {
     let alignment: SubtitleAlignment
     let showsPlaceholder: Bool
 
-    private let bottomID = "OSTSubtitleBottom"
-
-    private var entries: [Entry] {
-        DisplaySegmentGrouper.group(segments).compactMap { segment in
-            track.text(from: segment).map { Entry(segment: segment, text: $0) }
-        }
-    }
-
-    private var stableEntries: [Entry] {
-        entries.filter(\.segment.isFinal)
-    }
-
-    private var liveEntries: [Entry] {
-        entries.filter { !$0.segment.isFinal }
-    }
-
     private var liveAccessibilityLabel: String {
         switch track {
         case .source: "Current transcription"
@@ -194,44 +179,35 @@ private struct LatestSubtitleView: View {
         }
     }
 
-    private var revision: String {
-        stableEntries.map { entry in
-            "\(entry.segment.id.uuidString):\(entry.segment.isFinal):\(entry.text)"
-        }.joined(separator: "|")
-    }
-
     var body: some View {
+        let entries = DisplaySegmentGrouper.group(segments).compactMap { segment in
+            track.text(from: segment).map { Entry(segment: segment, text: $0) }
+        }
+        let stableEntries = entries.filter(\.segment.isFinal)
+        let liveEntries = entries.filter { !$0.segment.isFinal }
         VStack(alignment: alignment.horizontalAlignment, spacing: 5) {
-            ScrollViewReader { proxy in
-                ScrollView(.vertical) {
-                    if stableEntries.isEmpty {
-                        if liveEntries.isEmpty, showsPlaceholder {
-                            Text(placeholder)
-                                .opacity(0.7)
+            ScrollView(.vertical) {
+                if stableEntries.isEmpty {
+                    if liveEntries.isEmpty, showsPlaceholder {
+                        Text(placeholder)
+                            .opacity(0.7)
+                            .frame(maxWidth: .infinity, alignment: alignment.frameAlignment)
+                    }
+                } else {
+                    LazyVStack(alignment: alignment.horizontalAlignment, spacing: 5) {
+                        ForEach(stableEntries) { entry in
+                            subtitle(entry.text, source: entry.segment.audioSource)
+                                .foregroundStyle(entry.segment.audioSource == .microphone ? microphoneColor : foregroundColor)
+                                .accessibilityLabel(entry.segment.audioSource == .microphone ? "\(microphoneLabel): \(entry.text)" : entry.text)
+                                .opacity(entry.id == stableEntries.last?.id ? 1 : 0.72)
                                 .frame(maxWidth: .infinity, alignment: alignment.frameAlignment)
-                        }
-                    } else {
-                        LazyVStack(alignment: alignment.horizontalAlignment, spacing: 5) {
-                            ForEach(stableEntries) { entry in
-                                subtitle(entry.text, source: entry.segment.audioSource)
-                                    .foregroundStyle(entry.segment.audioSource == .microphone ? microphoneColor : foregroundColor)
-                                    .accessibilityLabel(entry.segment.audioSource == .microphone ? "\(microphoneLabel): \(entry.text)" : entry.text)
-                                    .opacity(entry.id == stableEntries.last?.id ? 1 : 0.72)
-                                    .frame(maxWidth: .infinity, alignment: alignment.frameAlignment)
-                            }
-                            Color.clear
-                                .frame(height: 1)
-                                .id(bottomID)
                         }
                     }
                 }
-                .font(font)
-                .foregroundStyle(foregroundColor)
-                .defaultScrollAnchor(.bottom)
-                .scrollIndicators(.hidden)
-                .onAppear { scrollToLatest(using: proxy) }
-                .onChange(of: revision) { _, _ in scrollToLatest(using: proxy) }
             }
+            .font(font)
+            .foregroundStyle(foregroundColor)
+            .defaultScrollAnchor(.bottom)
             ForEach(AudioSource.allCases.filter { $0 == .systemAudio || microphoneEnabled }, id: \.self) { source in
                 let entry = liveEntries.last { $0.segment.audioSource == source }
                 subtitle(entry?.text ?? " ", source: source)
@@ -248,14 +224,6 @@ private struct LatestSubtitleView: View {
         .multilineTextAlignment(alignment.textAlignment)
         .lineSpacing(2)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .allowsHitTesting(false)
-    }
-
-    private func scrollToLatest(using proxy: ScrollViewProxy) {
-        guard !stableEntries.isEmpty else { return }
-        DispatchQueue.main.async {
-            proxy.scrollTo(bottomID, anchor: .bottom)
-        }
     }
 
     private func subtitle(_ text: String, source: AudioSource) -> Text {

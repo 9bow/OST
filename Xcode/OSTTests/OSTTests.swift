@@ -144,6 +144,76 @@ final class OSTTests: XCTestCase {
     }
 
     @MainActor
+    func testOverlayKeepsSessionHistoryBeyondTheConfiguredLineCount() async {
+        let suiteName = "OSTTests.overlay-history.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let preferences = PreferencesStore(userDefaults: defaults)
+        preferences.overlayLineCount = 2
+        preferences.targetLanguage = .english
+        let model = AppModel(preferences: preferences)
+
+        for index in 0..<20 {
+            await model.handleTranscript(.segment(TranscriptSegment(
+                startTime: .seconds(index), language: .english,
+                sourceText: "Sentence \(index).", translatedText: "Translation \(index).", isFinal: true
+            )))
+        }
+        XCTAssertEqual(model.overlayState.segments.count, 20)
+        XCTAssertEqual(model.overlayState.segments.first?.sourceText, "Sentence 0.")
+        XCTAssertEqual(model.overlayState.segments.first?.translatedText, "Translation 0.")
+    }
+
+    @MainActor
+    func testScrollingHistoryPausesAndResumesFollowingNewResults() async throws {
+        func segment(_ index: Int) -> TranscriptSegment {
+            TranscriptSegment(
+                startTime: .seconds(index), language: .english,
+                sourceText: "Source \(index).", translatedText: "Translation \(index).", isFinal: true
+            )
+        }
+        let suiteName = "OSTTests.overlay-scroll.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let preferences = PreferencesStore(userDefaults: defaults)
+        for kind in [OverlayPanelKind.source, .translation] {
+            let state = OverlayState()
+            state.segments = (0..<50).map(segment)
+            let host = NSHostingView(rootView: OverlayContentView(kind: kind, state: state, preferences: preferences))
+            let panel = SubtitlePanel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 300),
+                                      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            defer { panel.close() }
+            panel.contentView = host
+            panel.orderFront(nil)
+            try await Task.sleep(for: .milliseconds(200))
+            let hit = try XCTUnwrap(host.hitTest(NSPoint(x: host.bounds.midX, y: host.bounds.midY)))
+            let scroll = try XCTUnwrap(hit.enclosingScrollView)
+            let document = try XCTUnwrap(scroll.documentView)
+
+            func scrollWheel(by delta: Int32) throws {
+                let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                                  wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0))
+                hit.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
+            }
+            XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
+            try scrollWheel(by: 400)
+            try await Task.sleep(for: .milliseconds(200))
+            let readingPosition = scroll.documentVisibleRect.minY
+            XCTAssertLessThan(scroll.documentVisibleRect.maxY, document.bounds.maxY - 100)
+            state.segments.append(segment(50))
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(scroll.documentVisibleRect.minY, readingPosition, accuracy: 1)
+
+            try scrollWheel(by: -4000)
+            try await Task.sleep(for: .milliseconds(200))
+            state.segments.append(segment(51))
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
+        }
+    }
+
+    @MainActor
     func testMicrophoneHistoryAndSimultaneousPreviewsRenderInTheirOwnColor() async throws {
         let suiteName = "OSTTests.microphone-render.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

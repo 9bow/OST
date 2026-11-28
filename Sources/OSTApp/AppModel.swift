@@ -72,12 +72,6 @@ final class AppModel: ObservableObject {
         }
         preferences.onChange = { [weak self] _ in
             self?.overlayCoordinator.applyPreferences()
-            Task { [weak self] in
-                guard let self else { return }
-                self.overlayState.segments = await self.segmentStore.visibleSegments(
-                    limit: self.overlayRetentionLimit
-                )
-            }
         }
         preferences.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -308,11 +302,7 @@ final class AppModel: ObservableObject {
     }
 
     func handleTranscript(_ event: TranscriptEvent) async {
-        let segments = await segmentStore.merge(
-            event,
-            limit: overlayRetentionLimit
-        )
-        overlayState.segments = segments
+        overlayState.segments = await segmentStore.merge(event, limit: .max)
         switch event {
         case .unsupportedLanguage:
             overlayState.statusText = t("Unsupported language")
@@ -471,7 +461,7 @@ final class AppModel: ObservableObject {
                     self.overlayState.segments = await self.segmentStore.applyTranslation(
                         segmentID: segmentID,
                         text: text,
-                        limit: self.overlayRetentionLimit
+                        limit: .max
                     )
                     self.overlayState.statusText = self.captureStatusText
                     if isFinal {
@@ -547,10 +537,6 @@ final class AppModel: ObservableObject {
                 await fail(Self.captureFailure(from: error))
             }
         }
-    }
-
-    private var overlayRetentionLimit: Int {
-        preferences.overlayLineCount * 4
     }
 
     private func fail(_ failure: CaptureFailure) async {

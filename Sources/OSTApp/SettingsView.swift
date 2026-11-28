@@ -430,7 +430,7 @@ struct SettingsView: View {
             }
             Section(t("Window controls")) {
                 Toggle(t("Lock window and pass clicks through"), isOn: overlayLockedBinding)
-                Text(t("Unlock the overlay to resize it from an edge or drag its background to move it."))
+                Text(t("Unlock the overlay to scroll through earlier results, resize it from an edge, or drag its background to move it."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button(t("Reset overlay position and size")) { model.resetOverlayFrames() }
