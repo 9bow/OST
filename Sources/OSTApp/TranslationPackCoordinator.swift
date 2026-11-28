@@ -20,6 +20,7 @@ final class TranslationPackCoordinator: ObservableObject {
     @Published var configuration: TranslationSession.Configuration?
     @Published var errorText: String?
 
+    private var requestID = UUID()
     private var completion: (@MainActor @Sendable () async -> Void)?
     private var requestedPair: (source: SupportedLanguage, target: SupportedLanguage)?
     var onFailure: (@MainActor @Sendable () -> Void)?
@@ -36,6 +37,7 @@ final class TranslationPackCoordinator: ObservableObject {
            requestedPair?.target == target {
             return
         }
+        requestID = UUID()
         requestedPair = (source, target)
         if #available(macOS 26.4, *) {
             configuration = TranslationSession.Configuration(
@@ -51,19 +53,25 @@ final class TranslationPackCoordinator: ObservableObject {
         }
     }
 
+    func cancel() {
+        requestID = UUID()
+        configuration = nil
+        requestedPair = nil
+        completion = nil
+    }
+
     func prepare(using session: TranslationSession) async {
+        let id = requestID
         do {
             try await TranslationPreparationSession(session).prepare()
-            configuration = nil
-            requestedPair = nil
+            guard requestID == id else { return }
             let callback = completion
-            completion = nil
+            cancel()
             await callback?()
         } catch {
+            guard requestID == id else { return }
             errorText = "번역 언어팩을 준비하지 못했습니다."
-            configuration = nil
-            requestedPair = nil
-            completion = nil
+            cancel()
             onFailure?()
         }
     }

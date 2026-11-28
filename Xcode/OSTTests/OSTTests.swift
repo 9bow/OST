@@ -62,6 +62,18 @@ final class OSTTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testActivatedModelCanBeReleasedWhileMonitorsAreWaiting() async {
+        var model: AppModel? = AppModel()
+        weak var observed = model
+        await model?.activate()
+        model?.toggleOverlayVisibility()
+        await Task.yield()
+        model = nil
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertNil(observed)
+    }
+
     func testBundledCatalogIsValid() throws {
         let catalog = try ModelCatalog.bundled()
         XCTAssertEqual(catalog.models.count, 4)

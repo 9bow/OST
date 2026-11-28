@@ -94,6 +94,8 @@ public actor CoreAudioTapCapture {
         return stream
     }
 
+    isolated deinit { stop() }
+
     public func stop() {
         reconfigurationTask?.cancel()
         reconfigurationTask = nil
@@ -149,7 +151,6 @@ public actor CoreAudioTapCapture {
 
         var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
         var ioProcID: AudioDeviceIOProcID?
-        var listenersInstalled = false
         var defaultDeviceListener: AudioObjectPropertyListenerBlock?
         var sampleRateListener: AudioObjectPropertyListenerBlock?
 
@@ -224,6 +225,7 @@ public actor CoreAudioTapCapture {
                 ),
                 operation: "default output listener"
             )
+            defaultDeviceListener = deviceListener
             try Self.check(
                 AudioObjectAddPropertyListenerBlock(
                     outputDeviceID,
@@ -233,8 +235,6 @@ public actor CoreAudioTapCapture {
                 ),
                 operation: "sample rate listener"
             )
-            listenersInstalled = true
-            defaultDeviceListener = deviceListener
             sampleRateListener = rateListener
 
             try Self.check(
@@ -256,16 +256,12 @@ public actor CoreAudioTapCapture {
             startProcessing(resources: built)
             eventContinuation.yield(.running)
         } catch {
-            if listenersInstalled,
-               let defaultDeviceListener,
-               let sampleRateListener {
-                Self.removeListeners(
-                    outputDeviceID: outputDeviceID,
-                    defaultDeviceListener: defaultDeviceListener,
-                    sampleRateListener: sampleRateListener,
-                    queue: hardwareListenerQueue
-                )
-            }
+            Self.removeListeners(
+                outputDeviceID: outputDeviceID,
+                defaultDeviceListener: defaultDeviceListener,
+                sampleRateListener: sampleRateListener,
+                queue: hardwareListenerQueue
+            )
             if let ioProcID, aggregateDeviceID != kAudioObjectUnknown {
                 _ = AudioDeviceDestroyIOProcID(aggregateDeviceID, ioProcID)
             }
@@ -281,10 +277,7 @@ public actor CoreAudioTapCapture {
 
     private func startProcessing(resources: Resources) {
         processingTask?.cancel()
-        let continuation = continuation
-        let startSample = emittedSamples
         processingTask = Task.detached(priority: .userInitiated) { [weak self] in
-            var processed = startSample
             while !Task.isCancelled {
                 let source = resources.ringBuffer.read(maxCount: 4096)
                 if source.isEmpty {
@@ -294,20 +287,25 @@ public actor CoreAudioTapCapture {
                 do {
                     let converted = try resources.converter.convert(source)
                     guard !converted.isEmpty else { continue }
-                    let startTime = Duration.seconds(Double(processed) / PCMConverter.outputSampleRate)
-                    continuation?.yield(PCMChunk(samples: converted, startTime: startTime))
-                    processed += Int64(converted.count)
-                    await self?.setEmittedSamples(processed)
+                    await self?.emit(converted, from: resources)
                 } catch {
-                    await self?.scheduleReconfiguration()
+                    await self?.processingFailed(resources)
                     return
                 }
             }
         }
     }
 
-    private func setEmittedSamples(_ value: Int64) {
-        emittedSamples = value
+    private func emit(_ samples: [Float], from worker: Resources) {
+        guard resources === worker else { return }
+        let start = Duration.seconds(Double(emittedSamples) / PCMConverter.outputSampleRate)
+        continuation?.yield(PCMChunk(samples: samples, startTime: start))
+        emittedSamples += Int64(samples.count)
+    }
+
+    private func processingFailed(_ worker: Resources) {
+        guard resources === worker else { return }
+        scheduleReconfiguration()
     }
 
     private func scheduleReconfiguration() {
@@ -355,8 +353,8 @@ public actor CoreAudioTapCapture {
 
     private static func removeListeners(
         outputDeviceID: AudioObjectID,
-        defaultDeviceListener: @escaping AudioObjectPropertyListenerBlock,
-        sampleRateListener: @escaping AudioObjectPropertyListenerBlock,
+        defaultDeviceListener: AudioObjectPropertyListenerBlock?,
+        sampleRateListener: AudioObjectPropertyListenerBlock?,
         queue: DispatchQueue
     ) {
         var defaultAddress = AudioObjectPropertyAddress(
@@ -369,18 +367,16 @@ public actor CoreAudioTapCapture {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        _ = AudioObjectRemovePropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject),
-            &defaultAddress,
-            queue,
-            defaultDeviceListener
-        )
-        _ = AudioObjectRemovePropertyListenerBlock(
-            outputDeviceID,
-            &rateAddress,
-            queue,
-            sampleRateListener
-        )
+        if let defaultDeviceListener {
+            _ = AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject), &defaultAddress, queue, defaultDeviceListener
+            )
+        }
+        if let sampleRateListener {
+            _ = AudioObjectRemovePropertyListenerBlock(
+                outputDeviceID, &rateAddress, queue, sampleRateListener
+            )
+        }
     }
 
     private static func currentProcessObjectID() throws -> AudioObjectID {

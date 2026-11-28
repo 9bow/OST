@@ -7,6 +7,7 @@ public enum ModelInstallerError: Error, Sendable {
     case appGroupUnavailable
     case insufficientDiskSpace(required: Int64, available: Int64)
     case invalidDownloadURL
+    case deletionInProgress
     case requestNotFound
 }
 
@@ -18,6 +19,7 @@ public actor ModelInstaller {
     private let diskCapacityChecker: any DiskCapacityChecking
 
     private var statuses: [UUID: ModelDownloadStatus] = [:]
+    private var deleting: Set<URL> = []
     private var tasks: [UUID: Task<Void, Never>] = [:]
 
     public init(
@@ -44,6 +46,15 @@ public actor ModelInstaller {
             revision: revision,
             allowedFiles: allowedFiles
         )
+        guard !deleting.contains(ModelStoreLayout.modelDirectory(for: descriptor, in: containerURL)) else {
+            throw ModelInstallerError.deletionInProgress
+        }
+        if let previous = statuses.values.first(where: {
+            $0.modelID == descriptor.id && $0.revision == descriptor.revision
+        }) {
+            if ![.completed, .failed, .cancelled].contains(previous.phase) { return previous.requestID }
+            statuses[previous.requestID] = nil
+        }
         let requestID = UUID()
         statuses[requestID] = ModelDownloadStatus(
             requestID: requestID,
@@ -89,6 +100,9 @@ public actor ModelInstaller {
         guard let descriptor = catalog.descriptor(id: modelID, revision: revision) else {
             throw ModelInstallerError.modelNotAllowlisted
         }
+        let directory = ModelStoreLayout.modelDirectory(for: descriptor, in: containerURL)
+        guard deleting.insert(directory).inserted else { throw ModelInstallerError.deletionInProgress }
+        defer { deleting.remove(directory) }
         let matchingTasks = statuses.compactMap { requestID, status -> Task<Void, Never>? in
             guard status.modelID == descriptor.id,
                   status.revision == descriptor.revision else { return nil }
@@ -103,7 +117,6 @@ public actor ModelInstaller {
         if fileManager.fileExists(atPath: staging.path) {
             try fileManager.removeItem(at: staging)
         }
-        let directory = ModelStoreLayout.modelDirectory(for: descriptor, in: containerURL)
         if fileManager.fileExists(atPath: directory.path) {
             try fileManager.removeItem(at: directory)
         }
@@ -160,12 +173,20 @@ public actor ModelInstaller {
                 path: ModelStoreLayout.safeComponent(file.path) + ".resume"
             )
             let priorCompleted = completed
+            let (updates, progress) = AsyncStream<Int64>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let progressTask = Task {
+                for await bytes in updates { setProgress(priorCompleted + bytes, requestID: requestID) }
+            }
+            defer {
+                progress.finish()
+                progressTask.cancel()
+            }
             try await downloader.download(
                 request: request,
                 destination: destination,
                 resumeDataURL: resumeURL
-            ) { [weak self] bytes, _ in
-                Task { await self?.setProgress(priorCompleted + bytes, requestID: requestID) }
+            ) { bytes, _ in
+                progress.yield(bytes)
             }
 
             setPhase(.verifying, requestID: requestID)
@@ -245,7 +266,8 @@ public actor ModelInstaller {
 
     private func setProgress(_ bytes: Int64, requestID: UUID) {
         guard let total = statuses[requestID]?.totalBytes else { return }
-        statuses[requestID]?.completedBytes = min(max(0, bytes), total)
+        let current = statuses[requestID]?.completedBytes ?? 0
+        statuses[requestID]?.completedBytes = min(max(current, bytes), total)
     }
 
     private func removeTask(_ requestID: UUID) {

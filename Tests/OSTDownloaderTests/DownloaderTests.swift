@@ -347,3 +347,19 @@ private func waitForTerminalStatus(
         )
     }
 }
+
+@Test func overlappingInstallsShareTheActiveRequest() async throws {
+    let data = Data("model".utf8)
+    let (catalog, descriptor) = try fixtureCatalog(data: data)
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let installer = ModelInstaller(catalog: catalog, containerURL: root,
+                                  downloader: FixtureDownloader(data: data, delay: .milliseconds(50)))
+    let files = descriptor.files.map(\.path)
+    let first = try await installer.install(modelID: descriptor.id, revision: descriptor.revision, allowedFiles: files)
+    let second = try await installer.resume(modelID: descriptor.id, revision: descriptor.revision, allowedFiles: files)
+    #expect(first == second)
+    let status = try await waitForTerminalStatus(installer: installer, requestID: first)
+    #expect(status.phase == .completed)
+    _ = try await waitForTerminalStatus(installer: installer, requestID: second)
+}

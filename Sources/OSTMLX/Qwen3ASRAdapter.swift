@@ -48,7 +48,7 @@ private struct UtteranceSegmenter {
                 utterance = preRoll + samples
                 preRoll.removeAll(keepingCapacity: true)
                 silenceSamples = 0
-                return .started(samples)
+                return .started(utterance)
             }
             preRoll.append(contentsOf: samples)
             if preRoll.count > preRollLimit {
@@ -113,23 +113,21 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
             return AsyncThrowingStream { $0.finish(throwing: Qwen3ASRAdapterError.modelNotPrepared) }
         }
 
-        return AsyncThrowingStream { continuation in
-            let task = Task { [weak self] in
-                guard let self else { return }
-                await self.run(audio: audio, continuation: continuation)
-            }
-            Task { self.setRunTask(task) }
-            continuation.onTermination = { _ in task.cancel() }
+        let (stream, continuation) = AsyncThrowingStream<TranscriptEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(32))
+        let task = Task { [weak self] in
+            guard let self else { continuation.finish(); return }
+            await self.run(audio: audio, continuation: continuation)
         }
+        runTask = task
+        continuation.onTermination = { _ in task.cancel() }
+        return stream
     }
 
-    public func stop() {
+    public func stop() async {
         runTask?.cancel()
+        await runTask?.value
         runTask = nil
-        streamingEventsTask?.cancel()
-        streamingEventsTask = nil
-        streamingSession?.cancel()
-        streamingSession = nil
+        cancelPreview()
         model = nil
         configuration = nil
         Memory.clearCache()
@@ -149,11 +147,12 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
         )
         var silenceDetector = SilenceDetector()
         var activeSegmentID: UUID?
+        var startTime = Duration.zero
         do {
             for await chunk in audio {
                 try Task.checkCancellation()
                 if silenceDetector.observe(chunk.samples) {
-                    continuation.yield(.silence)
+                    await continuation.emit(.silence)
                 }
                 switch segmenter.consume(chunk.samples) {
                 case .idle:
@@ -161,9 +160,12 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
                 case .started(let samples):
                     let segmentID = UUID()
                     activeSegmentID = segmentID
+                    let preRoll = Double(samples.count - chunk.samples.count) / chunk.sampleRate
+                    startTime = max(.zero, chunk.startTime - .seconds(preRoll))
                     startStreaming(
                         model: model,
                         segmentID: segmentID,
+                        startTime: startTime,
                         configuration: configuration,
                         continuation: continuation
                     )
@@ -171,26 +173,26 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
                 case .continued(let samples):
                     streamingSession?.feedAudio(samples: samples)
                 case .ended(let utterance):
-                    streamingSession?.stop()
-                    streamingEventsTask?.cancel()
-                    streamingEventsTask = nil
-                    streamingSession = nil
+                    cancelPreview()
                     let segmentID = activeSegmentID ?? UUID()
                     activeSegmentID = nil
                     try await emitFinal(
                         model: model,
                         samples: utterance,
                         segmentID: segmentID,
+                        startTime: startTime,
                         configuration: configuration,
                         continuation: continuation
                     )
                 }
             }
+            cancelPreview()
             if let remaining = segmenter.flush() {
                 try await emitFinal(
                     model: model,
                     samples: remaining,
                     segmentID: activeSegmentID ?? UUID(),
+                    startTime: startTime,
                     configuration: configuration,
                     continuation: continuation
                 )
@@ -206,6 +208,7 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
     private func startStreaming(
         model: Qwen3ASRModel,
         segmentID: UUID,
+        startTime: Duration,
         configuration: TranscriptionConfiguration,
         continuation: AsyncThrowingStream<TranscriptEvent, Error>.Continuation
     ) {
@@ -233,9 +236,9 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
                         language: language
                     )
                     guard !sanitized.isEmpty else { continue }
-                    continuation.yield(.segment(TranscriptSegment(
+                    await continuation.emit(.segment(TranscriptSegment(
                         id: segmentID,
-                        startTime: .zero,
+                        startTime: startTime,
                         language: language,
                         sourceText: sanitized,
                         isFinal: false
@@ -247,9 +250,9 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
                         language: language
                     )
                     guard !sanitized.isEmpty else { continue }
-                    continuation.yield(.segment(TranscriptSegment(
+                    await continuation.emit(.segment(TranscriptSegment(
                         id: segmentID,
-                        startTime: .zero,
+                        startTime: startTime,
                         language: language,
                         sourceText: sanitized,
                         isFinal: false
@@ -265,6 +268,7 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
         model: Qwen3ASRModel,
         samples: [Float],
         segmentID: UUID,
+        startTime: Duration,
         configuration: TranscriptionConfiguration,
         continuation: AsyncThrowingStream<TranscriptEvent, Error>.Continuation
     ) async throws {
@@ -295,7 +299,7 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
                     output.language,
                     chinesePreference: configuration.chineseScriptPreference
                   ) else {
-                continuation.yield(.unsupportedLanguage)
+                await continuation.emit(.unsupportedLanguage)
                 return
             }
             language = await languageStabilizer.observe(detected)
@@ -306,20 +310,20 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
             language: language
         )
         guard !text.isEmpty else {
-            continuation.yield(.silence)
+            await continuation.emit(.silence)
             return
         }
         let duration = Double(samples.count) / 16_000
-        continuation.yield(.segment(TranscriptSegment(
+        await continuation.emit(.segment(TranscriptSegment(
             id: segmentID,
-            startTime: .zero,
-            endTime: .seconds(duration),
+            startTime: startTime,
+            endTime: startTime + .seconds(duration),
             language: language,
             sourceText: text,
             isFinal: true
         )))
         if output.totalTime > duration, duration > 0 {
-            continuation.yield(.overload)
+            await continuation.emit(.overload)
         }
     }
 
@@ -336,7 +340,10 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
         }
     }
 
-    private func setRunTask(_ task: Task<Void, Never>) {
-        runTask = task
+    private func cancelPreview() {
+        streamingEventsTask?.cancel()
+        streamingEventsTask = nil
+        streamingSession?.cancel()
+        streamingSession = nil
     }
 }

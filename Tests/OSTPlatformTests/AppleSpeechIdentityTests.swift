@@ -136,3 +136,14 @@ import Testing
     #expect(Set(visible.map(\.id)).count == expectedSentences.count)
     #expect(visible.allSatisfy { $0.isFinal })
 }
+
+@Test func missingFinalsDoNotRetainOldAppleSpeechIdentities() {
+    var tracker = AppleSpeechResultIdentityTracker()
+    let first = tracker.segmentID(forStartMilliseconds: 0, final: false)
+    var last = first
+    for start in 1...1_000 {
+        last = tracker.segmentID(forStartMilliseconds: Int64(start * 1_000), final: false)
+    }
+    #expect(tracker.segmentID(forStartMilliseconds: 1_000_100, final: true) == last)
+    #expect(tracker.segmentID(forStartMilliseconds: 0, final: true) != first)
+}

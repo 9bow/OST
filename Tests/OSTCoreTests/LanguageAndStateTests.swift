@@ -398,3 +398,56 @@ func subtitleDisplayModeRoundTrips(layout: OverlayLayout, mode: SubtitleDisplayM
     #expect(CaptureFailure.speechLanguagePackUnavailable(.korean)
         != .translationLanguagePackUnavailable)
 }
+
+@Test func quickSessionRestartPreservesBothRecordings() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let writer = SessionLogWriter()
+    let time = Date()
+    let first = try await writer.start(directory: directory, startedAt: time)
+    try await writer.recordTranscript(id: UUID(), text: "First")
+    await writer.finish()
+    let second = try await writer.start(directory: directory, startedAt: time)
+    try await writer.recordTranscript(id: UUID(), text: "Second")
+    #expect(first != second)
+    #expect(try String(contentsOf: first.transcript, encoding: .utf8) == "First\n")
+    #expect(try String(contentsOf: second.transcript, encoding: .utf8) == "Second\n")
+}
+
+@Test func sessionFilesAppendNewLinesAndCorrectHistoricalUTF8Text() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let writer = SessionLogWriter()
+    let urls = try await writer.start(directory: directory)
+    let original = try FileHandle(forReadingFrom: urls.transcript)
+    defer { try? original.close() }
+    let ids = (0..<1_100).map { _ in UUID() }
+    for (index, id) in ids.enumerated() {
+        try await writer.recordTranscript(id: id, text: "문장 \(index)")
+        if index.isMultiple(of: 2) { try await writer.recordTranslation(id: id, text: "Line \(index)") }
+    }
+    // An open reader still sees every append to the original file.
+    let appended = try original.readToEnd()
+    #expect(appended == Data((0..<1_100).map { "문장 \($0)\n" }.joined().utf8))
+    try await writer.recordTranscript(id: ids[0], text: "修正", audioSource: .microphone)
+    try await writer.recordTranslation(id: ids[1], text: "늦은 번역")
+    try await writer.recordTranscript(id: ids[2], text: "A longer correction")
+    await writer.finish()
+    let transcript = try String(contentsOf: urls.transcript, encoding: .utf8).components(separatedBy: "\n")
+    let translation = try String(contentsOf: urls.translation, encoding: .utf8).components(separatedBy: "\n")
+    #expect(transcript.prefix(3) == ["[Microphone] 修正", "문장 1", "A longer correction"])
+    #expect(transcript.suffix(2) == ["문장 1099", ""])
+    #expect(transcript.count == 1_101)
+    #expect(translation.prefix(3) == ["[Microphone] Line 0", "늦은 번역", "Line 2"])
+    #expect(translation.suffix(2) == ["Line 1098", ""])
+    #expect(translation.count == 552)
+}
+
+@Test(arguments: [false, true]) func interruptedStartupCanStopAndRestart(preparingModels: Bool) async throws {
+    let machine = CaptureStateMachine()
+    try await machine.transition(to: .requestingPermission)
+    if preparingModels { try await machine.transition(to: .preparingModels) }
+    try await machine.transition(to: .stopping)
+    try await machine.transition(to: .idle)
+    #expect(try await machine.transition(to: .requestingPermission) == .requestingPermission)
+}

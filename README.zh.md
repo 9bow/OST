@@ -19,7 +19,7 @@ OST 是一款适用于 macOS 26 及更高版本的菜单栏应用。它可以转
 - 默认使用 Apple Speech 和 Apple Translation 作为本机处理提供程序。
 - 当相应的系统区域设置可用时，Apple Speech 支持英语、中文（简体和繁体）、日语及韩语。
 - 可选的 Qwen3 ASR 和翻译模型通过 MLX 在本机运行。
-- 已确认的转录和翻译历史会持续显示，同时为当前预览分别保留两行。
+- 叠加窗口保留最近 1,000 条已确认的字幕，并单独显示实时预览。启用会话文件即可保存完整的转录和翻译记录。
 - 每个转录和翻译区域可显示 2–10 行已确认内容；更改此值时，窗口会相应调整大小。
 - 默认左对齐，也可选择居中或右对齐。
 - 原文、已确认的译文和当前翻译预览分别提供字体与颜色设置，并显示实时示例。
@@ -38,9 +38,9 @@ OST 是一款适用于 macOS 26 及更高版本的菜单栏应用。它可以转
 - macOS 26.0 或更高版本
 - Apple Silicon
 
-## 安装 0.3.2
+## 安装 0.3.3
 
-从 [v0.3.2 发布页面](https://github.com/9bow/OST/releases/tag/v0.3.2)下载 `OST-0.3.2-macos-arm64.zip`，解压后将 `OST.app` 移至“应用程序”文件夹。
+从 [v0.3.3 发布页面](https://github.com/9bow/OST/releases/tag/v0.3.3)下载 `OST-0.3.3-macos-arm64.zip`，解压后将 `OST.app` 移至“应用程序”文件夹。
 
 由于发布环境中没有 Developer ID 证书，当前二进制文件使用临时签名。如果确认应用是从本仓库下载的，但 macOS 隔离机制仍提示无法验证或应用已损坏，请移除隔离属性：
 
@@ -51,7 +51,7 @@ xattr -dr com.apple.quarantine /Applications/OST.app
 发布工作流会公布发行版 ZIP 文件的 SHA-256，可使用以下命令进行比较：
 
 ```bash
-shasum -a 256 OST-0.3.2-macos-arm64.zip
+shasum -a 256 OST-0.3.3-macos-arm64.zip
 ```
 
 ## 开始转录

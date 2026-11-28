@@ -405,3 +405,82 @@ private actor TestTranslationProvider: TranslationProvider {
     ))
     #expect(await provider.calls == 2)
 }
+
+@Test func longCaptureRetainsRecentFinalsAndBothLiveInputs() async {
+    let store = SegmentStore()
+    var lastID = UUID()
+    for index in 0..<10_000 {
+        let segment = TranscriptSegment(startTime: .seconds(index), language: .english,
+                                        sourceText: "Final \(index)", isFinal: true)
+        lastID = segment.id
+        await store.merge(.segment(segment))
+    }
+    for source in AudioSource.allCases {
+        await store.merge(.segment(TranscriptSegment(startTime: .seconds(10_000), language: .english,
+            sourceText: "Preview", isFinal: false, audioSource: source)))
+    }
+    let history = await store.applyTranslation(segmentID: lastID, text: "Latest", limit: .max)
+    #expect(history.count == 1_002)
+    #expect(history.first?.sourceText == "Final 9000")
+    #expect(history.suffix(2).allSatisfy { !$0.isFinal })
+    #expect(history.last(where: \.isFinal)?.translatedText == "Latest")
+    await store.clear()
+    #expect(await store.visibleSegments(limit: .max).isEmpty)
+}
+
+@Test func fullTranscriptQueueKeepsFinalsAndCanCancelABlockedProducer() async throws {
+    let (stream, output) = AsyncThrowingStream<TranscriptEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(1))
+    let final = TranscriptEvent.segment(TranscriptSegment(startTime: .zero, language: .english,
+                                                          sourceText: "Final", isFinal: true))
+    await output.emit(.silence)
+    await output.emit(.overload)
+    let producer = Task { await output.emit(final) }
+    var iterator = stream.makeAsyncIterator()
+    #expect(try await iterator.next() == .silence)
+    await producer.value
+    let cancelled = Task { await output.emit(final) }
+    cancelled.cancel()
+    await cancelled.value
+    output.finish()
+    #expect(try await iterator.next() == final)
+    #expect(try await iterator.next() == nil)
+}
+
+private actor SlowTranslationProvider: TranslationProvider {
+    let id = ProviderID.appleTranslation
+    let capabilities = TranslationCapabilities(supportedLanguages: [.korean, .english], isExperimental: false)
+    private var active = 0
+    private(set) var peak = 0
+    private(set) var lastText: String?
+
+    func prepare(source: SupportedLanguage, target: SupportedLanguage) {}
+    func cancelAll() {}
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        active += 1
+        defer { active -= 1 }
+        peak = max(peak, active)
+        lastText = request.sourceText
+        // Simulate an external provider that finishes after cancellation.
+        await Task.detached { try? await Task.sleep(for: .milliseconds(60)) }.value
+        return TranslationResult(segmentID: request.segmentID, translatedText: request.sourceText, provider: id)
+    }
+}
+
+@Test func slowCancelledTranslationsStillCountTowardConcurrencyLimit() async throws {
+    let provider = SlowTranslationProvider()
+    let scheduler = TranslationScheduler()
+    for index in 0..<60 {
+        let segment = TranscriptSegment(startTime: .seconds(index), language: .english,
+                                        sourceText: String(index), isFinal: true)
+        await scheduler.submit(.segment(segment), target: .korean, primary: provider)
+        try await Task.sleep(for: .milliseconds(1))
+    }
+    for _ in 0..<200 {
+        if await provider.lastText == "59" { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(await provider.lastText == "59")
+    #expect(await provider.peak == 3)
+    await scheduler.finish()
+}

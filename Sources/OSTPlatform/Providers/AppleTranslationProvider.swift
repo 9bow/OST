@@ -38,6 +38,7 @@ public actor AppleTranslationProvider: TranslationProvider {
     public init() {}
 
     public func prepare(source: SupportedLanguage, target: SupportedLanguage) async throws {
+        if self.source == source, self.target == target, session != nil { return }
         if source == target {
             self.source = source
             self.target = target
@@ -101,5 +102,8 @@ public actor AppleTranslationProvider: TranslationProvider {
 
     public func cancelAll() {
         session?.cancel()
+        session = nil
+        source = nil
+        target = nil
     }
 }

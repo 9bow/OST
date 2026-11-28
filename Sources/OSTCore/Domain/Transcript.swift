@@ -59,3 +59,14 @@ public enum TranscriptEvent: Sendable, Equatable {
         return segment
     }
 }
+
+public extension AsyncThrowingStream<TranscriptEvent, Error>.Continuation {
+    // Providers use bufferingOldest so a full queue rejects the incoming event.
+    // A preview can be superseded. A final waits for the consumer to catch up.
+    func emit(_ event: TranscriptEvent) async {
+        while !Task.isCancelled {
+            guard case .dropped = yield(event), event.segment?.isFinal == true else { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+}

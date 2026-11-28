@@ -9,6 +9,7 @@ public enum MicrophoneCaptureError: Error, Sendable {
 }
 
 public actor MicrophoneCapture {
+    private var ring: AudioSampleRingBuffer?
     private var engine: AVAudioEngine?
     private var configurationObserver: NSObjectProtocol?
     private var processingTask: Task<Void, Never>?
@@ -42,6 +43,8 @@ public actor MicrophoneCapture {
         }
         return pair.stream
     }
+
+    isolated deinit { stop() }
 
     public func stop() {
         reconfigurationTask?.cancel()
@@ -99,6 +102,7 @@ public actor MicrophoneCapture {
             input.removeTap(onBus: 0)
             throw MicrophoneCaptureError.captureFailed
         }
+        self.ring = ring
         self.engine = engine
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
@@ -107,10 +111,7 @@ public actor MicrophoneCapture {
         ) { [weak self] _ in
             Task { await self?.scheduleReconfiguration() }
         }
-        let continuation = continuation
-        let startSample = emittedSamples
         processingTask = Task.detached(priority: .userInitiated) { [weak self] in
-            var processed = startSample
             while !Task.isCancelled {
                 let samples = ring.read(maxCount: 4096)
                 if samples.isEmpty {
@@ -120,14 +121,9 @@ public actor MicrophoneCapture {
                 do {
                     let converted = try converter.convert(samples)
                     guard !converted.isEmpty else { continue }
-                    continuation?.yield(PCMChunk(
-                        samples: converted,
-                        startTime: .seconds(Double(processed) / PCMConverter.outputSampleRate)
-                    ))
-                    processed += Int64(converted.count)
-                    await self?.setEmittedSamples(processed)
+                    await self?.emit(converted, from: ring)
                 } catch {
-                    await self?.reportFailure(.captureFailed)
+                    await self?.processingFailed(ring)
                     return
                 }
             }
@@ -144,6 +140,7 @@ public actor MicrophoneCapture {
         engine?.stop()
         engine?.inputNode.removeTap(onBus: 0)
         engine = nil
+        ring = nil
     }
 
     private func scheduleReconfiguration() {
@@ -170,8 +167,16 @@ public actor MicrophoneCapture {
         failureContinuation.yield(error)
     }
 
-    private func setEmittedSamples(_ value: Int64) {
-        emittedSamples = value
+    private func emit(_ samples: [Float], from worker: AudioSampleRingBuffer) {
+        guard ring === worker else { return }
+        let start = Duration.seconds(Double(emittedSamples) / PCMConverter.outputSampleRate)
+        continuation?.yield(PCMChunk(samples: samples, startTime: start))
+        emittedSamples += Int64(samples.count)
+    }
+
+    private func processingFailed(_ worker: AudioSampleRingBuffer) {
+        guard ring === worker else { return }
+        reportFailure(.captureFailed)
     }
 
     nonisolated static func monoSamples(from buffer: AVAudioPCMBuffer) -> [Float] {

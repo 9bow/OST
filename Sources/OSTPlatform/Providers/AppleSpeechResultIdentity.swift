@@ -22,6 +22,10 @@ struct AppleSpeechResultIdentityTracker {
             if let matchedStart, matchedStart != start {
                 idsByStartMilliseconds[matchedStart] = nil
             }
+            if idsByStartMilliseconds.count >= 32, idsByStartMilliseconds[start] == nil,
+               let oldest = idsByStartMilliseconds.keys.min() {
+                idsByStartMilliseconds[oldest] = nil
+            }
             idsByStartMilliseconds[start] = id
         }
         return id

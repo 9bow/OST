@@ -1,6 +1,7 @@
 import Foundation
 
 public actor SegmentStore {
+    private static let historyLimit = 1_000
     private var finalized: [TranscriptSegment] = []
     private var volatile: [AudioSource: TranscriptSegment] = [:]
 
@@ -24,6 +25,7 @@ public actor SegmentStore {
                       overlaps(finalized[lastIndex], segment) {
                 finalized[lastIndex] = preservingTranslation(from: finalized[lastIndex], in: segment)
             } else {
+                if finalized.count == Self.historyLimit { finalized.removeFirst() }
                 finalized.append(segment)
             }
         } else {

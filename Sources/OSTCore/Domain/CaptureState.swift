@@ -71,6 +71,8 @@ public actor CaptureStateMachine {
              (.idle, .failed),
              (.requestingPermission, .preparingModels),
              (.requestingPermission, .failed),
+             (.requestingPermission, .stopping),
+             (.preparingModels, .stopping),
              (.preparingModels, .running),
              (.preparingModels, .failed),
              (.running, .stopping),

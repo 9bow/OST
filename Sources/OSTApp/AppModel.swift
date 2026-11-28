@@ -23,7 +23,7 @@ final class AppModel: ObservableObject {
     private let stateMachine = CaptureStateMachine()
     private let recovery = CaptureRecoveryCoordinator()
     private let segmentStore = SegmentStore()
-    private let translationScheduler: TranslationScheduler
+    private var translationScheduler: TranslationScheduler
     private let audioCapture = CoreAudioTapCapture()
     private let microphoneCapture = MicrophoneCapture()
     private let appleSpeech = AppleSpeechProvider()
@@ -34,6 +34,9 @@ final class AppModel: ObservableObject {
     private let overlayCoordinator: OverlayCoordinator
     private let sessionLogWriter = SessionLogWriter()
 
+    private var startup: Task<Void, Error>?
+    private var endingSession = false
+    private var sessionID = UUID()
     private var transcriptionTask: Task<Void, Never>?
     private var microphoneTranscriptionTask: Task<Void, Never>?
     private var translationUpdatesTask: Task<Void, Never>?
@@ -87,6 +90,19 @@ final class AppModel: ObservableObject {
         }.store(in: &cancellables)
     }
 
+    isolated deinit {
+        transcriptionTask?.cancel()
+        microphoneTranscriptionTask?.cancel()
+        translationUpdatesTask?.cancel()
+        powerTask?.cancel()
+        captureEventsTask?.cancel()
+        microphoneFailuresTask?.cancel()
+        if let terminationObserver { NotificationCenter.default.removeObserver(terminationObserver) }
+        activeSessionLogDirectory?.stopAccessingSecurityScopedResource()
+        if let activeTranscriptionProvider { Task { await activeTranscriptionProvider.stop() } }
+        if let microphoneTranscriptionProvider { Task { await microphoneTranscriptionProvider.stop() } }
+    }
+
     func activate() async {
         guard !activated else { return }
         activated = true
@@ -110,64 +126,79 @@ final class AppModel: ObservableObject {
     }
 
     func start() async {
-        guard captureState != .running,
-              captureState != .requestingPermission,
-              captureState != .preparingModels else { return }
+        guard startup == nil, !endingSession, !captureIsActive else { return }
+        sessionID = UUID()
+        let task = Task { try await startCapture() }
+        startup = task
+        defer { startup = nil }
         do {
-            if case .failed = captureState {
-                try await transition(to: .idle)
-            }
-            memoryPressureTranslationFallbackActive = false
-            await segmentStore.clear()
-            overlayState.clear()
-
-            try await transition(to: .requestingPermission)
-            let microphoneMode = preferences.microphoneMode
-            overlayState.microphoneMode = microphoneMode
-            overlayCoordinator.applyPreferences()
-            let microphoneAudio = microphoneMode.isEnabled
-                ? try await microphoneCapture.start() : nil
-            let audio = try await audioCapture.start()
-            overlayState.isListening = true
-
-            let transcriptionConfiguration = try transcriptionConfiguration()
-            let provider = try await registry.transcriptionProvider(
-                id: preferences.transcriptionProvider,
-                configuration: transcriptionConfiguration
-            )
-            await startSessionLoggingIfNeeded()
-            try await transition(to: .preparingModels)
-            activeTranscriptionProvider = provider
-            try await provider.prepare(configuration: transcriptionConfiguration)
-            if microphoneAudio != nil {
-                let microphoneProvider: any TranscriptionProvider = await provider.id == .appleSpeech
-                    ? AppleSpeechProvider() : Qwen3ASRAdapter()
-                microphoneTranscriptionProvider = microphoneProvider
-                try await microphoneProvider.prepare(configuration: transcriptionConfiguration)
-            }
-            try await prepareSelectedMLXTranslationIfNeeded()
-            try await transition(to: .running)
-            overlayState.statusText = captureStatusText
-
-            transcriptionTask = consumeTranscripts(provider: provider, audio: audio, source: .systemAudio)
-            if let microphoneAudio, let microphoneTranscriptionProvider {
-                microphoneTranscriptionTask = consumeTranscripts(
-                    provider: microphoneTranscriptionProvider,
-                    audio: microphoneAudio,
-                    source: .microphone
-                )
-            }
+            try await task.value
         } catch {
+            guard !endingSession, !task.isCancelled else { return }
             let failure = Self.captureFailure(from: error)
-            if failure == .automaticModelMissing {
-                showModelSettings()
-            }
+            if failure == .automaticModelMissing { showModelSettings() }
             await fail(failure)
         }
     }
 
+    private func startCapture() async throws {
+        if case .failed = captureState {
+            try await transition(to: .idle)
+        }
+        memoryPressureTranslationFallbackActive = false
+        await segmentStore.clear()
+        overlayState.clear()
+
+        try await transition(to: .requestingPermission)
+        try Task.checkCancellation()
+        let microphoneMode = preferences.microphoneMode
+        overlayState.microphoneMode = microphoneMode
+        overlayCoordinator.applyPreferences()
+        let microphoneAudio = microphoneMode.isEnabled
+            ? try await microphoneCapture.start() : nil
+        try Task.checkCancellation()
+        let audio = try await audioCapture.start()
+        overlayState.isListening = true
+
+        let transcriptionConfiguration = try transcriptionConfiguration()
+        let provider = try await registry.transcriptionProvider(
+            id: preferences.transcriptionProvider,
+            configuration: transcriptionConfiguration
+        )
+        try Task.checkCancellation()
+        await startSessionLoggingIfNeeded()
+        try await transition(to: .preparingModels)
+        activeTranscriptionProvider = provider
+        try await provider.prepare(configuration: transcriptionConfiguration)
+        try Task.checkCancellation()
+        if microphoneAudio != nil {
+            let microphoneProvider: any TranscriptionProvider = await provider.id == .appleSpeech
+                ? AppleSpeechProvider() : Qwen3ASRAdapter()
+            microphoneTranscriptionProvider = microphoneProvider
+            try await microphoneProvider.prepare(configuration: transcriptionConfiguration)
+        }
+        try Task.checkCancellation()
+        try await prepareSelectedMLXTranslationIfNeeded()
+        try Task.checkCancellation()
+        try await transition(to: .running)
+        overlayState.statusText = captureStatusText
+
+        transcriptionTask = consumeTranscripts(provider: provider, audio: audio, source: .systemAudio)
+        if let microphoneAudio, let microphoneTranscriptionProvider {
+            microphoneTranscriptionTask = consumeTranscripts(
+                provider: microphoneTranscriptionProvider,
+                audio: microphoneAudio,
+                source: .microphone
+            )
+        }
+    }
+
     func stop() async {
-        guard captureState == .running || captureState == .preparingModels else { return }
+        guard !endingSession, startup != nil || captureIsActive else { return }
+        endingSession = true
+        defer { endingSession = false }
+        startup?.cancel()
+        _ = await startup?.result
         do {
             try await transition(to: .stopping)
         } catch {
@@ -183,10 +214,7 @@ final class AppModel: ObservableObject {
         microphoneTranscriptionTask = nil
         activeTranscriptionProvider = nil
         microphoneTranscriptionProvider = nil
-        await translationScheduler.cancelAll()
-        await appleTranslation.cancelAll()
-        await qwenTranslation.cancelAll()
-        await qwenTranslation.unload()
+        await finishTranslations()
         await audioCapture.stop()
         await microphoneCapture.stop()
         overlayState.microphoneMode = nil
@@ -282,11 +310,10 @@ final class AppModel: ObservableObject {
         source: AudioSource
     ) -> Task<Void, Never> {
         Task { [weak self] in
-            guard let self else { return }
             do {
                 let events = await provider.transcribe(audio)
                 for try await event in events {
-                    guard !Task.isCancelled else { break }
+                    guard !Task.isCancelled, let self else { break }
                     if case .segment(var segment) = event {
                         segment.audioSource = source
                         await self.handleTranscript(.segment(segment))
@@ -296,13 +323,18 @@ final class AppModel: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                await self.fail(Self.captureFailure(from: error))
+                await self?.fail(Self.captureFailure(from: error))
             }
         }
     }
 
     func handleTranscript(_ event: TranscriptEvent) async {
-        overlayState.segments = await segmentStore.merge(event, limit: .max)
+        let session = sessionID
+        if case .segment = event {
+            let segments = await segmentStore.merge(event, limit: .max)
+            guard sessionID == session, !Task.isCancelled else { return }
+            overlayState.segments = segments
+        }
         switch event {
         case .unsupportedLanguage:
             overlayState.statusText = t("Unsupported language")
@@ -319,12 +351,15 @@ final class AppModel: ObservableObject {
         }
         guard let segment = event.segment else { return }
         if segment.isFinal {
-            try? await sessionLogWriter.recordTranscript(
-                id: segment.id,
-                text: segment.sourceText,
-                audioSource: segment.audioSource
-            )
+            do {
+                try await sessionLogWriter.recordTranscript(
+                    id: segment.id, text: segment.sourceText, audioSource: segment.audioSource
+                )
+            } catch {
+                await sessionLogWriteFailed()
+            }
         }
+        guard sessionID == session, !Task.isCancelled else { return }
         guard (overlayState.microphoneMode ?? .off).translates(segment.audioSource) else { return }
 
         if segment.language == preferences.targetLanguage {
@@ -338,6 +373,7 @@ final class AppModel: ObservableObject {
 
         do {
             let providers = try await translationProviders(source: segment.language)
+            guard sessionID == session, !Task.isCancelled else { return }
             await translationScheduler.submit(
                 event,
                 target: preferences.targetLanguage,
@@ -345,9 +381,11 @@ final class AppModel: ObservableObject {
                 fallback: providers.fallback
             )
         } catch let error as AppleTranslationProviderError {
+            guard sessionID == session, !Task.isCancelled else { return }
             if case .languagePackNotInstalled(let source, let target) = error {
                 overlayState.statusText = t("Preparing translation language pack")
                 translationPackCoordinator.request(source: source, target: target) { [weak self] in
+                    guard self?.sessionID == session else { return }
                     await self?.handleTranscript(event)
                 }
             } else {
@@ -452,9 +490,9 @@ final class AppModel: ObservableObject {
     }
 
     private func startTranslationUpdates() {
-        translationUpdatesTask = Task { [weak self] in
-            guard let self else { return }
-            for await update in translationScheduler.updates {
+        translationUpdatesTask = Task { [weak self, events = translationScheduler.updates] in
+            for await update in events {
+                guard let self else { return }
                 guard !Task.isCancelled else { return }
                 switch update {
                 case .translated(let segmentID, let text, let isFinal, _):
@@ -465,7 +503,11 @@ final class AppModel: ObservableObject {
                     )
                     self.overlayState.statusText = self.captureStatusText
                     if isFinal {
-                        try? await self.sessionLogWriter.recordTranslation(id: segmentID, text: text)
+                        do {
+                            try await self.sessionLogWriter.recordTranslation(id: segmentID, text: text)
+                        } catch {
+                            await self.sessionLogWriteFailed()
+                        }
                     }
                 case .failed:
                     self.overlayState.statusText = self.t("Translation failed — showing transcript")
@@ -475,9 +517,9 @@ final class AppModel: ObservableObject {
     }
 
     private func startPowerMonitoring() {
-        powerTask = Task { [weak self] in
-            guard let self else { return }
-            for await event in powerMonitor.events {
+        powerTask = Task { [weak self, events = powerMonitor.events] in
+            for await event in events {
+                guard let self else { return }
                 switch event {
                 case .willSleep:
                     if await recovery.prepareForSleep(state: captureState) {
@@ -506,9 +548,9 @@ final class AppModel: ObservableObject {
     }
 
     private func startCaptureEventMonitoring() {
-        captureEventsTask = Task { [weak self] in
-            guard let self else { return }
-            for await event in audioCapture.events {
+        captureEventsTask = Task { [weak self, events = audioCapture.events] in
+            for await event in events {
+                guard let self else { return }
                 guard captureState == .running else { continue }
                 switch event {
                 case .running: overlayState.statusText = captureStatusText
@@ -525,14 +567,27 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func finishTranslations() async {
+        sessionID = UUID()
+        translationPackCoordinator.cancel()
+        await translationScheduler.cancelAll()
+        await appleTranslation.cancelAll()
+        await qwenTranslation.cancelAll()
+        await translationScheduler.finish()
+        await translationUpdatesTask?.value
+        await qwenTranslation.unload()
+        translationScheduler = TranslationScheduler()
+        if activated { startTranslationUpdates() }
+    }
+
     private func transition(to state: CaptureState) async throws {
         captureState = try await stateMachine.transition(to: state)
     }
 
     private func startMicrophoneFailureMonitoring() {
-        microphoneFailuresTask = Task { [weak self] in
-            guard let self else { return }
-            for await error in microphoneCapture.failures {
+        microphoneFailuresTask = Task { [weak self, events = microphoneCapture.failures] in
+            for await error in events {
+                guard let self else { return }
                 guard captureIsActive else { continue }
                 await fail(Self.captureFailure(from: error))
             }
@@ -540,14 +595,18 @@ final class AppModel: ObservableObject {
     }
 
     private func fail(_ failure: CaptureFailure) async {
-        if captureState == .stopping { return }
+        guard !endingSession else { return }
         if case .failed = captureState { return }
+        endingSession = true
+        defer { endingSession = false }
+        startup?.cancel()
+        _ = await startup?.result
+        sessionID = UUID()
         do {
             captureState = try await stateMachine.transition(to: .failed(failure))
         } catch {
             captureState = .failed(failure)
         }
-        overlayState.statusText = AppCopy.captureFailure(failure, language: preferences.appDisplayLanguage)
         transcriptionTask?.cancel()
         transcriptionTask = nil
         microphoneTranscriptionTask?.cancel()
@@ -556,10 +615,7 @@ final class AppModel: ObservableObject {
         activeTranscriptionProvider = nil
         await microphoneTranscriptionProvider?.stop()
         microphoneTranscriptionProvider = nil
-        await translationScheduler.cancelAll()
-        await appleTranslation.cancelAll()
-        await qwenTranslation.cancelAll()
-        await qwenTranslation.unload()
+        await finishTranslations()
         await audioCapture.stop()
         await microphoneCapture.stop()
         overlayState.microphoneMode = nil
@@ -568,9 +624,11 @@ final class AppModel: ObservableObject {
         mlxTranslationReady = false
         memoryPressureTranslationFallbackActive = false
         overlayState.isListening = false
+        overlayState.statusText = AppCopy.captureFailure(failure, language: preferences.appDisplayLanguage)
     }
 
     private func handleMemoryPressure(_ level: MemoryPressureLevel) async {
+        guard !endingSession else { return }
         let action = MemoryPressureRecoveryPolicy.action(
             level: level,
             captureIsActive: captureIsActive,
@@ -621,6 +679,11 @@ final class AppModel: ObservableObject {
             activeSessionLogDirectory = nil
             sessionLoggingError = "Session files could not be created in the selected folder."
         }
+    }
+
+    private func sessionLogWriteFailed() async {
+        sessionLoggingError = "Session file recording stopped because a write failed."
+        await stopSessionLogging()
     }
 
     private func stopSessionLogging() async {

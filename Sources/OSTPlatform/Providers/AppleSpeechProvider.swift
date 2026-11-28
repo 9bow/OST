@@ -145,7 +145,7 @@ public actor AppleSpeechProvider: TranscriptionProvider {
         let inputPair = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(32))
         inputContinuation = inputPair.continuation
 
-        let outputPair = AsyncThrowingStream<TranscriptEvent, Error>.makeStream()
+        let outputPair = AsyncThrowingStream<TranscriptEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(32))
         let analysisTask = Task {
             do {
                 try await analyzer.start(inputSequence: inputPair.stream)
@@ -166,9 +166,9 @@ public actor AppleSpeechProvider: TranscriptionProvider {
                     let duration = Double(chunk.samples.count) / chunk.sampleRate
                     let endTime = chunk.startTime + .seconds(duration)
                     if let segment = await self.finalizeCurrentSegment(at: endTime) {
-                        outputPair.continuation.yield(.segment(segment))
+                        await outputPair.continuation.emit(.segment(segment))
                     } else {
-                        outputPair.continuation.yield(.silence)
+                        await outputPair.continuation.emit(.silence)
                     }
                 }
                 do {
@@ -199,7 +199,7 @@ public actor AppleSpeechProvider: TranscriptionProvider {
                     )
                     let segments = await self?.observe(rawSegment) ?? [rawSegment]
                     for segment in segments {
-                        outputPair.continuation.yield(.segment(segment))
+                        await outputPair.continuation.emit(.segment(segment))
                     }
                 }
                 outputPair.continuation.finish()

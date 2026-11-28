@@ -68,9 +68,9 @@ public struct EndpointDetector: Sendable {
 
 public struct ProgressiveSentenceSegmenter: Sendable {
     private struct State: Sendable {
-        var committedPrefix = ""
+        var committedCharacters = 0
         var pendingID = UUID()
-        var latestFullText = ""
+        var latestCharacterCount = 0
         var latestRemainder = ""
         var nextStartTime: Duration
         var template: TranscriptSegment
@@ -97,15 +97,10 @@ public struct ProgressiveSentenceSegmenter: Sendable {
         )
         state.template = raw
         let fullText = raw.sourceText
-        let uncommitted: String
-        if fullText.hasPrefix(state.committedPrefix) {
-            uncommitted = String(fullText.dropFirst(state.committedPrefix.count))
-        } else {
-            let committedCount = min(state.committedPrefix.count, fullText.count)
-            let boundary = fullText.index(fullText.startIndex, offsetBy: committedCount)
-            state.committedPrefix = String(fullText[..<boundary])
-            uncommitted = String(fullText[boundary...])
-        }
+        state.template.sourceText = ""
+        state.latestCharacterCount = fullText.count
+        state.committedCharacters = min(state.committedCharacters, state.latestCharacterCount)
+        let uncommitted = String(fullText.dropFirst(state.committedCharacters))
 
         let split = stableSentenceSplit(uncommitted, includeTrailing: raw.isFinal)
         var currentID = state.pendingID
@@ -122,8 +117,7 @@ public struct ProgressiveSentenceSegmenter: Sendable {
         }
 
         state.pendingID = currentID
-        state.committedPrefix += split.consumedPrefix
-        state.latestFullText = fullText
+        state.committedCharacters += split.consumedPrefix.count
         state.latestRemainder = split.remainder
 
         if raw.isFinal {
@@ -173,7 +167,7 @@ public struct ProgressiveSentenceSegmenter: Sendable {
             isFinal: true
         )
         segment.endTime = endTime
-        state.committedPrefix = state.latestFullText
+        state.committedCharacters = state.latestCharacterCount
         state.pendingID = UUID()
         state.latestRemainder = ""
         state.nextStartTime = endTime

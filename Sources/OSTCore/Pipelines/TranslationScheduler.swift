@@ -6,19 +6,22 @@ public enum TranslationUpdate: Sendable, Equatable {
 }
 
 public actor TranslationScheduler {
-    private struct Pending: Sendable {
-        let segmentID: UUID
-        let isFinal: Bool
-        let task: Task<Void, Never>
+    private struct Job {
+        let id = UUID()
+        let request: TranslationRequest
+        let primary: any TranslationProvider
+        let fallback: (any TranslationProvider)?
     }
 
     public nonisolated let updates: AsyncStream<TranslationUpdate>
     private let continuation: AsyncStream<TranslationUpdate>.Continuation
-    private var pending: [UUID: Pending] = [:]
-    private var order: [UUID] = []
+    private let limit = 3
+    private var pending: [Job] = []
+    // A cancelled provider can still be working. Keep its slot until it returns.
+    private var running: [UUID: Task<Void, Never>] = [:]
 
     public init() {
-        let pair = AsyncStream<TranslationUpdate>.makeStream()
+        let pair = AsyncStream<TranslationUpdate>.makeStream(bufferingPolicy: .bufferingOldest(32))
         updates = pair.stream
         continuation = pair.continuation
     }
@@ -28,125 +31,83 @@ public actor TranslationScheduler {
         target: SupportedLanguage,
         primary: any TranslationProvider,
         fallback: (any TranslationProvider)? = nil
-    ) {
+    ) async {
         guard let segment = event.segment else { return }
-
-        let staleTaskIDs = order.filter { pending[$0]?.segmentID == segment.id }
-        for taskID in staleTaskIDs {
-            cancel(taskID: taskID)
+        if let previous = pending.firstIndex(where: { $0.request.segmentID == segment.id }) {
+            cancel(at: previous)
         }
 
         if segment.language == target {
-            continuation.yield(.translated(
-                segmentID: segment.id,
-                text: segment.sourceText,
-                isFinal: segment.isFinal,
-                provider: nil
-            ))
+            await emit(.translated(segmentID: segment.id, text: segment.sourceText,
+                                   isFinal: segment.isFinal, provider: nil), isFinal: segment.isFinal)
             return
         }
 
-        while pending.count >= 3 {
-            guard let staleID = order.first(where: { pending[$0]?.isFinal == false })
-                ?? order.first else { break }
-            cancel(taskID: staleID)
+        if pending.count == limit {
+            cancel(at: pending.firstIndex { !$0.request.isFinal } ?? 0)
         }
-
-        let taskID = UUID()
         let request = TranslationRequest(
-            segmentID: segment.id,
-            sourceLanguage: segment.language,
-            targetLanguage: target,
-            sourceText: segment.sourceText,
-            isFinal: segment.isFinal
+            segmentID: segment.id, sourceLanguage: segment.language, targetLanguage: target,
+            sourceText: segment.sourceText, isFinal: segment.isFinal
         )
+        pending.append(Job(request: request, primary: primary, fallback: fallback))
+        startPending()
+    }
 
-        let task = Task { [weak self] in
-            if !segment.isFinal {
-                do {
-                    try await Task.sleep(for: .milliseconds(500))
-                } catch {
-                    await self?.finish(taskID: taskID)
-                    return
-                }
-            }
-            guard !Task.isCancelled else {
-                await self?.finish(taskID: taskID)
-                return
-            }
-            do {
-                let result = try await primary.translate(request)
-                guard !Task.isCancelled else {
-                    await self?.finish(taskID: taskID)
-                    return
-                }
-                await self?.publish(
-                    .translated(
-                        segmentID: segment.id,
-                        text: result.translatedText,
-                        isFinal: segment.isFinal,
-                        provider: result.provider
-                    ),
-                    taskID: taskID
-                )
-            } catch is CancellationError {
-                await self?.finish(taskID: taskID)
-            } catch {
-                if let fallback {
-                    do {
-                        let result = try await fallback.translate(request)
-                        await self?.publish(
-                            .translated(
-                                segmentID: segment.id,
-                                text: result.translatedText,
-                                isFinal: segment.isFinal,
-                                provider: result.provider
-                            ),
-                            taskID: taskID
-                        )
-                        return
-                    } catch {
-                        // Report only a localized failure category; never include source text.
-                    }
-                }
-                await self?.publish(
-                    .failed(
-                        segmentID: segment.id,
-                        isFinal: segment.isFinal,
-                        reason: "번역을 완료하지 못했습니다."
-                    ),
-                    taskID: taskID
-                )
+    private func cancel(at index: Int) {
+        running[pending.remove(at: index).id]?.cancel()
+    }
+
+    public func cancelAll() {
+        pending.removeAll()
+        for task in running.values { task.cancel() }
+    }
+
+    public func finish() async {
+        cancelAll()
+        continuation.finish()
+        let tasks = Array(running.values)
+        for task in tasks { await task.value }
+    }
+
+    private func startPending() {
+        for job in pending where running.count < limit && running[job.id] == nil {
+            running[job.id] = Task {
+                await translate(job)
+                running[job.id] = nil
+                pending.removeAll { $0.id == job.id }
+                startPending()
             }
         }
-
-        pending[taskID] = Pending(
-            segmentID: segment.id,
-            isFinal: segment.isFinal,
-            task: task
-        )
-        order.append(taskID)
     }
 
-    public func cancelAll() async {
-        for item in pending.values { item.task.cancel() }
-        pending.removeAll()
-        order.removeAll()
+    private func translate(_ job: Job) async {
+        let request = job.request
+        do {
+            if !request.isFinal { try await Task.sleep(for: .milliseconds(500)) }
+            try Task.checkCancellation()
+            let result: TranslationResult
+            do {
+                result = try await job.primary.translate(request)
+            } catch {
+                try Task.checkCancellation()
+                guard !(error is CancellationError), let fallback = job.fallback else { throw error }
+                result = try await fallback.translate(request)
+            }
+            await emit(.translated(segmentID: request.segmentID, text: result.translatedText,
+                                   isFinal: request.isFinal, provider: result.provider), isFinal: request.isFinal)
+        } catch is CancellationError {
+            return
+        } catch {
+            await emit(.failed(segmentID: request.segmentID, isFinal: request.isFinal,
+                               reason: "번역을 완료하지 못했습니다."), isFinal: request.isFinal)
+        }
     }
 
-    private func publish(_ update: TranslationUpdate, taskID: UUID) {
-        guard pending[taskID] != nil else { return }
-        continuation.yield(update)
-        finish(taskID: taskID)
-    }
-
-    private func finish(taskID: UUID) {
-        guard pending.removeValue(forKey: taskID) != nil else { return }
-        order.removeAll { $0 == taskID }
-    }
-
-    private func cancel(taskID: UUID) {
-        pending[taskID]?.task.cancel()
-        finish(taskID: taskID)
+    private func emit(_ update: TranslationUpdate, isFinal: Bool) async {
+        while !Task.isCancelled {
+            guard case .dropped = continuation.yield(update), isFinal else { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
     }
 }

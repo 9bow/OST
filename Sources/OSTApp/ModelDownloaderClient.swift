@@ -30,7 +30,7 @@ final class ModelDownloaderClient: ObservableObject {
 
     func install(_ descriptor: ModelDescriptor) {
         errorByModelID[descriptor.id] = nil
-        guard let proxy = proxy() else {
+        guard let proxy = proxy(modelID: descriptor.id) else {
             errorByModelID[descriptor.id] = "The model download service is unavailable."
             return
         }
@@ -47,7 +47,7 @@ final class ModelDownloaderClient: ObservableObject {
 
     func resume(_ descriptor: ModelDescriptor) {
         errorByModelID[descriptor.id] = nil
-        guard let proxy = proxy() else {
+        guard let proxy = proxy(modelID: descriptor.id) else {
             errorByModelID[descriptor.id] = "The model download service is unavailable."
             return
         }
@@ -64,7 +64,7 @@ final class ModelDownloaderClient: ObservableObject {
 
     func cancel(_ descriptor: ModelDescriptor) {
         guard let requestID = statusByModelID[descriptor.id]?.requestID,
-              let proxy = proxy() else { return }
+              let proxy = proxy(modelID: descriptor.id) else { return }
         proxy.cancelInstall(requestID as NSUUID) { [weak self] error in
             Task { @MainActor in
                 if error != nil {
@@ -75,7 +75,7 @@ final class ModelDownloaderClient: ObservableObject {
     }
 
     func delete(_ descriptor: ModelDescriptor) {
-        guard let proxy = proxy() else { return }
+        guard let proxy = proxy(modelID: descriptor.id) else { return }
         proxy.deleteModel(
             descriptor.id as NSString,
             revision: descriptor.revision as NSString
@@ -104,17 +104,24 @@ final class ModelDownloaderClient: ObservableObject {
         pollingTasks[descriptor.id]?.cancel()
         pollingTasks[descriptor.id] = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self, let proxy = self.proxy() else { return }
-                let status = await withCheckedContinuation { continuation in
-                    proxy.installationStatus(requestID as NSUUID) { data, _ in
-                        let decoded = data.flatMap { try? ModelDownloadStatus.decode($0 as Data) }
-                        continuation.resume(returning: decoded)
+                let (stream, reply) = AsyncStream<ModelDownloadStatus>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                guard let proxy = self?.proxy(modelID: descriptor.id, onError: { reply.finish() }) else { return }
+                proxy.installationStatus(requestID as NSUUID) { data, _ in
+                    if let data, let status = try? ModelDownloadStatus.decode(data as Data) {
+                        reply.yield(status)
                     }
+                    reply.finish()
                 }
-                if let status {
-                    self.statusByModelID[descriptor.id] = status
-                    if [.completed, .cancelled, .failed].contains(status.phase) { return }
+                var iterator = stream.makeAsyncIterator()
+                let status = await iterator.next()
+                guard !Task.isCancelled else { return }
+                guard let status else {
+                    self?.errorByModelID[descriptor.id] = "The model download service is unavailable."
+                    self?.statusByModelID[descriptor.id] = nil
+                    return
                 }
+                self?.statusByModelID[descriptor.id] = status
+                if [.completed, .cancelled, .failed].contains(status.phase) { return }
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
@@ -132,24 +139,25 @@ final class ModelDownloaderClient: ObservableObject {
         poll(descriptor: descriptor, requestID: requestID as UUID)
     }
 
-    private func proxy() -> ModelDownloaderXPCProtocol? {
+    private func proxy(modelID: String, onError: @escaping @Sendable () -> Void = {}) -> ModelDownloaderXPCProtocol? {
         let connection: NSXPCConnection
         if let existing = connectionBox.value {
             connection = existing
         } else {
             connection = NSXPCConnection(serviceName: "com.reserve.OST.ModelDownloader")
             connection.remoteObjectInterface = NSXPCInterface(with: ModelDownloaderXPCProtocol.self)
-            connection.interruptionHandler = { [weak self] in
-                Task { @MainActor in self?.connectionBox.value = nil }
-            }
-            connection.invalidationHandler = { [weak self] in
-                Task { @MainActor in self?.connectionBox.value = nil }
+            connection.interruptionHandler = { [weak connection] in connection?.invalidate() }
+            connection.invalidationHandler = { [weak self, weak connection] in
+                Task { @MainActor in
+                    if self?.connectionBox.value === connection { self?.connectionBox.value = nil }
+                }
             }
             connection.resume()
             connectionBox.value = connection
         }
         return connection.remoteObjectProxyWithErrorHandler { [weak self] _ in
-            Task { @MainActor in self?.connectionBox.value = nil }
+            onError()
+            Task { @MainActor in self?.errorByModelID[modelID] = "The model download service is unavailable." }
         } as? ModelDownloaderXPCProtocol
     }
 }
