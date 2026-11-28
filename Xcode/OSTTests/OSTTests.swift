@@ -177,6 +177,29 @@ final class OSTTests: XCTestCase {
     }
 
     @MainActor
+    func testOverlayGroupingTracksPreviewAndConfirmedTranslationChanges() {
+        let state = OverlayState()
+        let first = TranscriptSegment(startTime: .zero, language: .english, sourceText: "First", isFinal: true)
+        let second = TranscriptSegment(startTime: .seconds(1), language: .english, sourceText: "sentence.", isFinal: true)
+        var preview = TranscriptSegment(startTime: .seconds(2), language: .english, sourceText: "Next", isFinal: false)
+        state.segments = [first, second, preview]
+        XCTAssertEqual(state.groupedSegments.map(\.sourceText), ["First sentence.", "Next"])
+
+        preview.sourceText = "Next sentence"
+        state.segments[2] = preview
+        XCTAssertEqual(state.groupedSegments, DisplaySegmentGrouper.group(state.segments))
+
+        state.segments[1].translatedText = "번역"
+        XCTAssertEqual(state.groupedSegments.first?.translatedText, "번역")
+
+        state.segments.removeFirst()
+        XCTAssertEqual(state.groupedSegments, DisplaySegmentGrouper.group(state.segments))
+
+        state.clear()
+        XCTAssertTrue(state.groupedSegments.isEmpty)
+    }
+
+    @MainActor
     func testScrollingHistoryPausesAndResumesFollowingNewResults() async throws {
         func segment(_ index: Int) -> TranscriptSegment {
             TranscriptSegment(

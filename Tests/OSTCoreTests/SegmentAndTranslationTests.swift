@@ -12,6 +12,7 @@ private actor TestTranslationProvider: TranslationProvider {
     private let prefix: String
     private let shouldFail: Bool
     private let delay: Duration
+    private let gate: Task<Void, Never>?
     private(set) var calls = 0
     private(set) var sourceTexts: [String] = []
 
@@ -19,12 +20,14 @@ private actor TestTranslationProvider: TranslationProvider {
         id: ProviderID,
         prefix: String,
         shouldFail: Bool = false,
-        delay: Duration = .zero
+        delay: Duration = .zero,
+        gate: Task<Void, Never>? = nil
     ) {
         self.id = id
         self.prefix = prefix
         self.shouldFail = shouldFail
         self.delay = delay
+        self.gate = gate
     }
 
     func prepare(source: SupportedLanguage, target: SupportedLanguage) {}
@@ -32,6 +35,7 @@ private actor TestTranslationProvider: TranslationProvider {
     func translate(_ request: TranslationRequest) async throws -> TranslationResult {
         calls += 1
         sourceTexts.append(request.sourceText)
+        await gate?.value
         if delay > .zero {
             try? await Task.sleep(for: delay)
         }
@@ -311,13 +315,15 @@ private actor TestTranslationProvider: TranslationProvider {
     #expect(await provider.calls == 12)
 }
 
-@Test func volatileSourceStartsPreviewTranslationAfterDebounce() async {
+@Test(.timeLimit(.minutes(1))) func volatileSourceStartsPreviewTranslationAfterDebounce() async {
     let provider = TestTranslationProvider(
         id: .appleTranslation,
         prefix: "translated:",
         delay: .zero
     )
     let scheduler = TranslationScheduler()
+    var updates = scheduler.updates.makeAsyncIterator()
+    let start = ContinuousClock.now
     await scheduler.submit(
         .segment(TranscriptSegment(
             startTime: .zero,
@@ -328,13 +334,15 @@ private actor TestTranslationProvider: TranslationProvider {
         target: .korean,
         primary: provider
     )
-    try? await Task.sleep(for: .milliseconds(600))
+    #expect(await updates.next() != nil)
+    #expect(start.duration(to: .now) >= .milliseconds(500))
     #expect(await provider.calls == 1)
 }
 
-@Test func volatileTranslationDebounceUsesTheLatestSource() async {
+@Test(.timeLimit(.minutes(1))) func volatileTranslationDebounceUsesTheLatestSource() async {
     let provider = TestTranslationProvider(id: .appleTranslation, prefix: "translated:")
     let scheduler = TranslationScheduler()
+    var updates = scheduler.updates.makeAsyncIterator()
     let id = UUID()
     await scheduler.submit(
         .segment(TranscriptSegment(
@@ -359,8 +367,34 @@ private actor TestTranslationProvider: TranslationProvider {
         target: .korean,
         primary: provider
     )
-    try? await Task.sleep(for: .milliseconds(600))
+    #expect(await updates.next() != nil)
     #expect(await provider.sourceTexts == ["newer partial"])
+}
+
+@Test(.timeLimit(.minutes(1))) func previewDoesNotDisplaceConfirmedTranslations() async {
+    let hold = AsyncStream<Void>.makeStream()
+    let gate = Task { for await _ in hold.stream {} }
+    let provider = TestTranslationProvider(id: .appleTranslation, prefix: "translated:", gate: gate)
+    let scheduler = TranslationScheduler()
+    var updates = scheduler.updates.makeAsyncIterator()
+    let confirmed = (0..<3).map { index in
+        TranscriptSegment(startTime: .seconds(index), language: .english,
+                          sourceText: "Confirmed \(index)", isFinal: true)
+    }
+    for segment in confirmed {
+        await scheduler.submit(.segment(segment), target: .korean, primary: provider)
+    }
+    await scheduler.submit(.segment(TranscriptSegment(
+        startTime: .seconds(3), language: .english, sourceText: "Preview", isFinal: false
+    )), target: .korean, primary: provider)
+    hold.continuation.finish()
+
+    var translated = Set<UUID>()
+    for _ in confirmed {
+        if case .translated(let id, _, true, _) = await updates.next() { translated.insert(id) }
+    }
+    #expect(translated == Set(confirmed.map(\.id)))
+    await scheduler.finish()
 }
 
 @Test func correctedFinalTranslationCancelsTheOlderFinalRequest() async {

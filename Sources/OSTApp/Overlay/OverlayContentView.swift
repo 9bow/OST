@@ -86,7 +86,7 @@ struct OverlayContentView: View {
 
     private var sourceText: some View {
         LatestSubtitleView(
-            segments: state.segments,
+            segments: state.groupedSegments,
             track: .source,
             placeholder: t("Choose Start from the OST menu bar icon.\nTranscription results appear here."),
             font: .system(size: preferences.sourceFontSize, weight: .regular),
@@ -103,7 +103,7 @@ struct OverlayContentView: View {
 
     private var translationText: some View {
         LatestSubtitleView(
-            segments: state.segments,
+            segments: state.groupedSegments,
             track: .translation,
             placeholder: t("Choose Start from the OST menu bar icon.\nTranslation results appear here."),
             font: .system(size: preferences.translationFontSize, weight: .semibold),
@@ -180,7 +180,7 @@ private struct LatestSubtitleView: View {
     }
 
     var body: some View {
-        let entries = DisplaySegmentGrouper.group(segments).compactMap { segment in
+        let entries = segments.compactMap { segment in
             track.text(from: segment).map { Entry(segment: segment, text: $0) }
         }
         let stableEntries = entries.filter(\.segment.isFinal)

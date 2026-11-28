@@ -279,13 +279,15 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
         case .automatic: requestedLanguage = nil
         }
         let prompt = MLXPromptDefaults.renderTranscription(vocabulary: configuration.vocabulary)
+        let duration = Double(samples.count) / Double(model.sampleRate)
         let output = model.generate(
             audio: MLXArray(samples),
             maxTokens: 512,
             temperature: 0,
             context: prompt,
             language: requestedLanguage,
-            chunkDuration: 15,
+            // The segmenter already bounds the utterance, including its last audio chunk.
+            chunkDuration: Float(duration),
             minChunkDuration: 1
         )
         try Task.checkCancellation()
@@ -313,7 +315,6 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
             await continuation.emit(.silence)
             return
         }
-        let duration = Double(samples.count) / 16_000
         await continuation.emit(.segment(TranscriptSegment(
             id: segmentID,
             startTime: startTime,

@@ -14,6 +14,8 @@ public final class PCMConverter: @unchecked Sendable {
     private let inputFormat: AVAudioFormat
     private let outputFormat: AVAudioFormat
     private let converter: AVAudioConverter?
+    private var inputBuffer: AVAudioPCMBuffer?
+    private var outputBuffer: AVAudioPCMBuffer?
 
     public init(inputStreamDescription: AudioStreamBasicDescription) throws {
         var description = inputStreamDescription
@@ -36,13 +38,10 @@ public final class PCMConverter: @unchecked Sendable {
 
     public func convert(_ samples: [Float]) throws -> [Float] {
         guard !samples.isEmpty else { return [] }
-        guard let input = AVAudioPCMBuffer(
-            pcmFormat: inputFormat,
-            frameCapacity: AVAudioFrameCount(samples.count)
-        ) else {
-            throw PCMConverterError.allocationFailed
-        }
-        input.frameLength = AVAudioFrameCount(samples.count)
+        guard let converter else { return samples }
+        let inputFrames = AVAudioFrameCount(samples.count)
+        let input = try Self.reusableBuffer(&inputBuffer, format: inputFormat, capacity: inputFrames)
+        input.frameLength = inputFrames
         guard let inputChannel = input.floatChannelData?[0] else {
             throw PCMConverterError.formatUnavailable
         }
@@ -52,12 +51,9 @@ public final class PCMConverter: @unchecked Sendable {
             }
         }
 
-        guard let converter else { return samples }
         let ratio = outputFormat.sampleRate / inputFormat.sampleRate
         let capacity = AVAudioFrameCount(ceil(Double(samples.count) * ratio) + 64)
-        guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
-            throw PCMConverterError.allocationFailed
-        }
+        let output = try Self.reusableBuffer(&outputBuffer, format: outputFormat, capacity: capacity)
         let supplied = Atomic(false)
         var conversionError: NSError?
         let status = converter.convert(to: output, error: &conversionError) { _, inputStatus in
@@ -72,5 +68,16 @@ public final class PCMConverter: @unchecked Sendable {
             throw PCMConverterError.conversionFailed(conversionError)
         }
         return Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
+    }
+
+    private static func reusableBuffer(
+        _ buffer: inout AVAudioPCMBuffer?, format: AVAudioFormat, capacity: AVAudioFrameCount
+    ) throws -> AVAudioPCMBuffer {
+        if let buffer, buffer.frameCapacity >= capacity { return buffer }
+        guard let allocated = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
+            throw PCMConverterError.allocationFailed
+        }
+        buffer = allocated
+        return allocated
     }
 }

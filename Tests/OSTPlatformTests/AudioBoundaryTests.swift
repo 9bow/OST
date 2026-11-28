@@ -54,3 +54,20 @@ import Testing
     #expect(!first.isEmpty)
     #expect(abs(second.count - 1_600) < 128)
 }
+
+@Test(arguments: [16_000.0, 44_100, 48_000, 96_000])
+func converterHandlesSmallerChunksAfterBufferGrowth(sampleRate: Double) throws {
+    let format = try #require(AVAudioFormat(
+        commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false
+    ))
+    let converter = try PCMConverter(inputStreamDescription: format.streamDescription.pointee)
+    let first = try converter.convert([Float](repeating: 0.25, count: 4_096))
+    let firstSnapshot = first.map(\.bitPattern)
+    let small = try converter.convert([Float](repeating: 0, count: 480))
+    let expectedFrames = Int((480 * PCMConverter.outputSampleRate / sampleRate).rounded())
+
+    #expect(!first.isEmpty)
+    #expect(abs(small.count - expectedFrames) <= 1)
+    #expect(first.map(\.bitPattern) == firstSnapshot)
+    #expect(try converter.convert([]).isEmpty)
+}
