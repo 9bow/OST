@@ -94,6 +94,8 @@ public protocol TranscriptionProvider: Actor {
     var capabilities: TranscriptionCapabilities { get }
     func prepare(configuration: TranscriptionConfiguration) async throws
     func transcribe(_ audio: AsyncStream<PCMChunk>) -> AsyncThrowingStream<TranscriptEvent, Error>
+    /// Drain a closed audio stream and deliver its final results before releasing the model.
+    func finish() async
     func stop() async
 }
 

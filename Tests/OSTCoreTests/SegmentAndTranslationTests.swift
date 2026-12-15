@@ -13,6 +13,7 @@ private actor TestTranslationProvider: TranslationProvider {
     private let shouldFail: Bool
     private let delay: Duration
     private let gate: Task<Void, Never>?
+    private(set) var preparations = 0
     private(set) var calls = 0
     private(set) var sourceTexts: [String] = []
 
@@ -30,7 +31,9 @@ private actor TestTranslationProvider: TranslationProvider {
         self.gate = gate
     }
 
-    func prepare(source: SupportedLanguage, target: SupportedLanguage) {}
+    func prepare(source: SupportedLanguage, target: SupportedLanguage) {
+        preparations += 1
+    }
 
     func translate(_ request: TranslationRequest) async throws -> TranslationResult {
         calls += 1
@@ -283,6 +286,14 @@ private actor TestTranslationProvider: TranslationProvider {
         isFinal: true,
         provider: .appleTranslation
     ))
+    #expect(await fallback.preparations == 1)
+    let working = TestTranslationProvider(id: .qwen3Translation, prefix: "primary:")
+    await scheduler.submit(.segment(segment), target: .korean, primary: working, fallback: fallback)
+    #expect(await iterator.next() == .translated(
+        segmentID: segment.id, text: "primary:hello", isFinal: true, provider: .qwen3Translation
+    ))
+    #expect(await fallback.preparations == 1)
+    await scheduler.finish()
 }
 
 @Test func allTwelveProductTranslationDirectionsFlowThroughProvider() async {
@@ -397,6 +408,59 @@ private actor TestTranslationProvider: TranslationProvider {
     await scheduler.finish()
 }
 
+@Test func burstOfFinalsSurvivesASlowProviderAndImmediateStop() async {
+    let hold = AsyncStream<Void>.makeStream()
+    let gate = Task { for await _ in hold.stream {} }
+    let provider = TestTranslationProvider(id: .appleTranslation, prefix: "translated:", gate: gate)
+    let scheduler = TranslationScheduler()
+    let segments = (0..<8).map { index in
+        TranscriptSegment(startTime: .seconds(index), language: .english,
+                          sourceText: "Sentence \(index)", isFinal: true)
+    }
+    for segment in segments {
+        await scheduler.submit(.segment(segment), target: .korean, primary: provider)
+    }
+    hold.continuation.finish()
+    await scheduler.finish()
+    var translated: [UUID] = []
+    for await update in scheduler.updates {
+        if case .translated(let id, _, true, _) = update { translated.append(id) }
+    }
+    #expect(translated.count == segments.count)
+    #expect(Set(translated) == Set(segments.map(\.id)))
+}
+
+@Test func continuousSpeechProducesPreviewsBeforeTheSpeakerPauses() async throws {
+    let provider = TestTranslationProvider(id: .appleTranslation, prefix: "translated:")
+    let scheduler = TranslationScheduler()
+    var preview = TranscriptSegment(startTime: .zero, language: .english, sourceText: "First", isFinal: false)
+    for _ in 0..<6 {
+        preview.sourceText += " word"
+        await scheduler.submit(.segment(preview), target: .korean, primary: provider)
+        try await Task.sleep(for: .milliseconds(150))
+    }
+    #expect(await provider.calls >= 1)
+    #expect(await provider.calls < 6)
+    await scheduler.finish()
+}
+
+@Test func stalePreviewCannotOverwriteACorrectedFinal() async {
+    let store = SegmentStore()
+    var segment = TranscriptSegment(startTime: .zero, language: .english,
+                                    sourceText: "Tomorrow", translatedText: "내일", isFinal: false)
+    await store.merge(.segment(segment))
+    let preview = segment
+    segment.sourceText = "Today"
+    segment.translatedText = nil
+    segment.isFinal = true
+    let corrected = await store.merge(.segment(segment))
+    #expect(corrected.last?.translatedText == nil)
+    let latest = await store.merge(.segment(preview))
+    #expect(latest.last == segment)
+    let delayed = await store.applyTranslation(segmentID: segment.id, text: "내일", isFinal: false)
+    #expect(delayed.last?.translatedText == nil)
+}
+
 @Test func correctedFinalTranslationCancelsTheOlderFinalRequest() async {
     let provider = TestTranslationProvider(
         id: .appleTranslation,
@@ -462,21 +526,24 @@ private actor TestTranslationProvider: TranslationProvider {
     #expect(await store.visibleSegments(limit: .max).isEmpty)
 }
 
-@Test func fullTranscriptQueueKeepsFinalsAndCanCancelABlockedProducer() async throws {
+@Test(arguments: [
+    TranscriptEvent.segment(TranscriptSegment(startTime: .zero, language: .english,
+                                               sourceText: "Final", isFinal: true)),
+    .discardPreview(UUID())
+])
+func fullTranscriptQueueKeepsFinalsAndRetractionsUnlessCancelled(event: TranscriptEvent) async throws {
     let (stream, output) = AsyncThrowingStream<TranscriptEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(1))
-    let final = TranscriptEvent.segment(TranscriptSegment(startTime: .zero, language: .english,
-                                                          sourceText: "Final", isFinal: true))
     await output.emit(.silence)
     await output.emit(.overload)
-    let producer = Task { await output.emit(final) }
+    let producer = Task { await output.emit(event) }
     var iterator = stream.makeAsyncIterator()
     #expect(try await iterator.next() == .silence)
     await producer.value
-    let cancelled = Task { await output.emit(final) }
+    let cancelled = Task { await output.emit(event) }
     cancelled.cancel()
     await cancelled.value
     output.finish()
-    #expect(try await iterator.next() == final)
+    #expect(try await iterator.next() == event)
     #expect(try await iterator.next() == nil)
 }
 
@@ -504,8 +571,9 @@ private actor SlowTranslationProvider: TranslationProvider {
 @Test func slowCancelledTranslationsStillCountTowardConcurrencyLimit() async throws {
     let provider = SlowTranslationProvider()
     let scheduler = TranslationScheduler()
+    let id = UUID()
     for index in 0..<60 {
-        let segment = TranscriptSegment(startTime: .seconds(index), language: .english,
+        let segment = TranscriptSegment(id: id, startTime: .zero, language: .english,
                                         sourceText: String(index), isFinal: true)
         await scheduler.submit(.segment(segment), target: .korean, primary: provider)
         try await Task.sleep(for: .milliseconds(1))
@@ -517,4 +585,23 @@ private actor SlowTranslationProvider: TranslationProvider {
     #expect(await provider.lastText == "59")
     #expect(await provider.peak == 3)
     await scheduler.finish()
+}
+
+@Test(.timeLimit(.minutes(1))) func sustainedBacklogDeliversAllConfirmedTranslations() async {
+    let provider = TestTranslationProvider(id: .appleTranslation, prefix: "", delay: .milliseconds(10))
+    let scheduler = TranslationScheduler()
+    let consumer = Task {
+        var texts: [String] = []
+        for await update in scheduler.updates {
+            if case .translated(_, let text, true, _) = update { texts.append(text) }
+        }
+        return texts
+    }
+    for index in 0..<60 {
+        let segment = TranscriptSegment(startTime: .seconds(index), language: .english,
+                                        sourceText: String(index), isFinal: true)
+        await scheduler.submit(.segment(segment), target: .korean, primary: provider)
+    }
+    await scheduler.finish()
+    #expect(await consumer.value.sorted() == (0..<60).map(String.init).sorted())
 }

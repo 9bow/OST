@@ -31,20 +31,19 @@ public actor AppleTranslationProvider: TranslationProvider {
         isExperimental: false
     )
 
-    private var source: SupportedLanguage?
-    private var target: SupportedLanguage?
-    private var session: TranslationSessionBox?
+    private struct Pair: Hashable {
+        let source: SupportedLanguage
+        let target: SupportedLanguage
+    }
+
+    // Automatic detection and simultaneous inputs can interleave language pairs.
+    private var sessions: [Pair: TranslationSessionBox] = [:]
 
     public init() {}
 
     public func prepare(source: SupportedLanguage, target: SupportedLanguage) async throws {
-        if self.source == source, self.target == target, session != nil { return }
-        if source == target {
-            self.source = source
-            self.target = target
-            session = nil
-            return
-        }
+        let pair = Pair(source: source, target: target)
+        guard source != target, sessions[pair] == nil else { return }
 
         let availability: LanguageAvailability
         if #available(macOS 26.4, *) {
@@ -58,16 +57,16 @@ public actor AppleTranslationProvider: TranslationProvider {
         case .supported:
             throw AppleTranslationProviderError.languagePackNotInstalled(source, target)
         case .installed:
-            self.source = source
-            self.target = target
+            try Task.checkCancellation()
+            guard sessions[pair] == nil else { return }
             if #available(macOS 26.4, *) {
-                session = TranslationSessionBox(TranslationSession(
+                sessions[pair] = TranslationSessionBox(TranslationSession(
                     installedSource: source.locale.language,
                     target: target.locale.language,
                     preferredStrategy: .lowLatency
                 ))
             } else {
-                session = TranslationSessionBox(TranslationSession(
+                sessions[pair] = TranslationSessionBox(TranslationSession(
                     installedSource: source.locale.language,
                     target: target.locale.language
                 ))
@@ -86,9 +85,8 @@ public actor AppleTranslationProvider: TranslationProvider {
                 provider: id
             )
         }
-        guard source == request.sourceLanguage,
-              target == request.targetLanguage,
-              let session else {
+        let pair = Pair(source: request.sourceLanguage, target: request.targetLanguage)
+        guard let session = sessions[pair] else {
             throw AppleTranslationProviderError.notPrepared
         }
         let translatedText = try await session.translate(request.sourceText)
@@ -101,9 +99,7 @@ public actor AppleTranslationProvider: TranslationProvider {
     }
 
     public func cancelAll() {
-        session?.cancel()
-        session = nil
-        source = nil
-        target = nil
+        for session in sessions.values { session.cancel() }
+        sessions.removeAll()
     }
 }

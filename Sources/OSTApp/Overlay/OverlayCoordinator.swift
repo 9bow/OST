@@ -74,8 +74,9 @@ final class OverlayCoordinator {
         })
     }
 
-    deinit {
+    isolated deinit {
         observerBag.invalidate()
+        panels.values.forEach { $0.close() }
     }
 
     func show() {
@@ -106,8 +107,8 @@ final class OverlayCoordinator {
         sizingSignature = newSizingSignature
         switch preferences.overlayLayout {
         case .combined:
-            panel(for: .source).orderOut(nil)
-            panel(for: .translation).orderOut(nil)
+            panels[.source]?.orderOut(nil)
+            panels[.translation]?.orderOut(nil)
             configure(
                 panel(for: .combined),
                 kind: .combined,
@@ -115,7 +116,7 @@ final class OverlayCoordinator {
             )
             panel(for: .combined).orderFrontRegardless()
         case .split:
-            panel(for: .combined).orderOut(nil)
+            panels[.combined]?.orderOut(nil)
             if preferences.subtitleDisplayMode.showsSource {
                 configure(
                     panel(for: .source),
@@ -143,7 +144,7 @@ final class OverlayCoordinator {
         for name in ["OSTCombinedOverlay", "OSTSourceOverlay", "OSTTranslationOverlay"] {
             UserDefaults.standard.removeObject(forKey: "NSWindow Frame \(name)")
         }
-        panels.values.forEach { $0.orderOut(nil) }
+        panels.values.forEach { $0.close() }
         panels.removeAll()
         applyPreferences()
     }

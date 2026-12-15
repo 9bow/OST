@@ -21,8 +21,6 @@ public actor Qwen3TranslationAdapter: TranslationProvider {
     )
 
     private var modelContainer: ModelContainer?
-    private var source: SupportedLanguage?
-    private var target: SupportedLanguage?
     private var promptTemplate = MLXPromptDefaults.translation
     private var generationEpoch: UInt64 = 0
 
@@ -39,8 +37,6 @@ public actor Qwen3TranslationAdapter: TranslationProvider {
         guard modelContainer != nil || source == target else {
             throw Qwen3TranslationAdapterError.modelNotLoaded
         }
-        self.source = source
-        self.target = target
     }
 
     public func setPromptTemplate(_ prompt: String) {
@@ -56,9 +52,7 @@ public actor Qwen3TranslationAdapter: TranslationProvider {
                 provider: id
             )
         }
-        guard source == request.sourceLanguage,
-              target == request.targetLanguage,
-              let modelContainer else {
+        guard let modelContainer else {
             throw Qwen3TranslationAdapterError.pairNotPrepared
         }
 
@@ -79,7 +73,7 @@ public actor Qwen3TranslationAdapter: TranslationProvider {
         let stream = try await modelContainer.generate(
             input: prepared,
             parameters: GenerateParameters(
-                maxTokens: 128,
+                maxTokens: request.isFinal ? 512 : 128,
                 temperature: 0,
                 topP: 1,
                 topK: 0,
@@ -120,8 +114,6 @@ public actor Qwen3TranslationAdapter: TranslationProvider {
     public func unload() {
         generationEpoch &+= 1
         modelContainer = nil
-        source = nil
-        target = nil
         Memory.clearCache()
     }
 }

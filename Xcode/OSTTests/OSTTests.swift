@@ -66,12 +66,16 @@ final class OSTTests: XCTestCase {
     func testActivatedModelCanBeReleasedWhileMonitorsAreWaiting() async {
         var model: AppModel? = AppModel()
         weak var observed = model
+        weak var history = model?.overlayState
         await model?.activate()
         model?.toggleOverlayVisibility()
         await Task.yield()
         model = nil
-        for _ in 0..<10 { await Task.yield() }
+        for _ in 0..<20 where history != nil {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
         XCTAssertNil(observed)
+        XCTAssertNil(history)
     }
 
     func testBundledCatalogIsValid() throws {
@@ -200,6 +204,26 @@ final class OSTTests: XCTestCase {
     }
 
     @MainActor
+    func testOverlayGroupingMatchesFullHistoryAfterEditsAndEviction() {
+        let state = OverlayState()
+        for index in 0..<24 {
+            state.segments.append(TranscriptSegment(
+                startTime: .seconds(index), language: .english,
+                sourceText: index.isMultiple(of: 3) ? "End." : "More", isFinal: true
+            ))
+            XCTAssertEqual(state.groupedSegments, DisplaySegmentGrouper.group(state.segments))
+            state.segments[index].translatedText = "Translation \(index)"
+            XCTAssertEqual(state.groupedSegments, DisplaySegmentGrouper.group(state.segments))
+        }
+        state.segments[21].sourceText = "Continued"
+        XCTAssertEqual(state.groupedSegments, DisplaySegmentGrouper.group(state.segments))
+        state.segments[2].sourceText = "Earlier correction."
+        XCTAssertEqual(state.groupedSegments, DisplaySegmentGrouper.group(state.segments))
+        state.segments.removeFirst()
+        XCTAssertEqual(state.groupedSegments, DisplaySegmentGrouper.group(state.segments))
+    }
+
+    @MainActor
     func testScrollingHistoryPausesAndResumesFollowingNewResults() async throws {
         func segment(_ index: Int) -> TranscriptSegment {
             TranscriptSegment(
@@ -245,6 +269,48 @@ final class OSTTests: XCTestCase {
             state.segments.append(segment(51))
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
+        }
+    }
+
+    @MainActor
+    func testRollingTranslationHistoryKeepsTheLatestRowsVisible() async throws {
+        let state = OverlayState()
+        state.isListening = true
+        let suiteName = "OSTTests.rolling.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let preferences = PreferencesStore(userDefaults: defaults)
+        let host = NSHostingView(rootView: OverlayContentView(kind: .translation, state: state, preferences: preferences))
+        let panel = SubtitlePanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 218),
+                                  styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        panel.contentView = host
+        panel.orderFront(nil)
+        func segment(_ index: Int) -> TranscriptSegment {
+            let repeats = index.isMultiple(of: 5) ? 8 : 1
+            return TranscriptSegment(startTime: .seconds(index), language: .english,
+                                     sourceText: "Source \(index).",
+                                     translatedText: String(repeating: "번역 문장입니다. ", count: repeats),
+                                     isFinal: true)
+        }
+        // Use a small rolling window to exercise repeated evictions in a few seconds.
+        for limit in [20, 1_000] {
+            var history = (0..<limit).map(segment)
+            state.segments = history
+            try await Task.sleep(for: .milliseconds(150))
+            let point = NSPoint(x: host.bounds.midX, y: host.bounds.midY)
+            let scroll = try XCTUnwrap(host.hitTest(point)?.enclosingScrollView)
+            let document = try XCTUnwrap(scroll.documentView)
+            for index in limit..<(limit + 45) {
+                history.removeFirst()
+                history.append(segment(index))
+                state.segments = history
+                try await Task.sleep(for: .milliseconds(30))
+                host.layoutSubtreeIfNeeded()
+                XCTAssertGreaterThan(document.bounds.height, CGFloat(limit) * 30)
+                XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
+            }
         }
     }
 

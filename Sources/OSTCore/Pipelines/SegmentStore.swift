@@ -9,6 +9,10 @@ public actor SegmentStore {
 
     @discardableResult
     public func merge(_ event: TranscriptEvent, limit: Int = 3) -> [TranscriptSegment] {
+        if case .discardPreview(let id) = event,
+           let source = volatile.first(where: { $0.value.id == id })?.key {
+            volatile[source] = nil
+        }
         guard case .segment(var segment) = event else { return visibleSegments(limit: limit) }
         let source = segment.audioSource
 
@@ -17,7 +21,7 @@ public actor SegmentStore {
                 segment = preservingTranslation(from: preview, in: segment)
                 volatile[source] = nil
             }
-            if let index = finalized.firstIndex(where: { $0.id == segment.id }) {
+            if let index = finalized.lastIndex(where: { $0.id == segment.id }) {
                 finalized[index] = preservingTranslation(from: finalized[index], in: segment)
             } else if let lastIndex = finalized.indices.last,
                       finalized[lastIndex].audioSource == source,
@@ -29,10 +33,7 @@ public actor SegmentStore {
                 finalized.append(segment)
             }
         } else {
-            if let index = finalized.firstIndex(where: { $0.id == segment.id }) {
-                var correction = preservingTranslation(from: finalized[index], in: segment)
-                correction.isFinal = true
-                finalized[index] = correction
+            if finalized.contains(where: { $0.id == segment.id }) {
                 return visibleSegments(limit: limit)
             }
             if let latestFinal = finalized.last,
@@ -58,11 +59,12 @@ public actor SegmentStore {
     public func applyTranslation(
         segmentID: UUID,
         text: String,
+        isFinal: Bool? = nil,
         limit: Int = 3
     ) -> [TranscriptSegment] {
-        if let source = volatile.first(where: { $0.value.id == segmentID })?.key {
+        if isFinal != true, let source = volatile.first(where: { $0.value.id == segmentID })?.key {
             volatile[source]?.translatedText = text
-        } else if let index = finalized.firstIndex(where: { $0.id == segmentID }) {
+        } else if isFinal != false, let index = finalized.lastIndex(where: { $0.id == segmentID }) {
             finalized[index].translatedText = text
         }
         return visibleSegments(limit: limit)
@@ -87,7 +89,8 @@ public actor SegmentStore {
         from existing: TranscriptSegment,
         in replacement: TranscriptSegment
     ) -> TranscriptSegment {
-        guard replacement.translatedText == nil else { return replacement }
+        guard replacement.translatedText == nil, existing.language == replacement.language,
+              !replacement.isFinal || existing.sourceText == replacement.sourceText else { return replacement }
         var replacement = replacement
         replacement.translatedText = existing.translatedText
         return replacement

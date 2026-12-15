@@ -16,9 +16,11 @@ public actor TranslationScheduler {
 
     public nonisolated let updates: AsyncStream<TranslationUpdate>
     private let continuation: AsyncStream<TranslationUpdate>.Continuation
-    private let limit = 3
+    private let concurrencyLimit = 3
+    private let queueLimit = 12
     private let clock = ContinuousClock()
     private var pending: [Job] = []
+    private var finished = false
     private var wakeUpTask: Task<Void, Never>?
     // A cancelled provider can still be working. Keep its slot until it returns.
     private var running: [UUID: Task<Void, Never>] = [:]
@@ -35,9 +37,24 @@ public actor TranslationScheduler {
         primary: any TranslationProvider,
         fallback: (any TranslationProvider)? = nil
     ) async {
-        guard let segment = event.segment else { return }
-        if let previous = pending.firstIndex(where: { $0.request.segmentID == segment.id }) {
-            cancel(at: previous)
+        guard let segment = event.segment, !finished, !Task.isCancelled else { return }
+        let request = TranslationRequest(
+            segmentID: segment.id, sourceLanguage: segment.language, targetLanguage: target,
+            sourceText: segment.sourceText, isFinal: segment.isFinal
+        )
+        var readyAt = clock.now + (segment.isFinal ? .zero : .milliseconds(500))
+        for index in pending.indices.reversed() where pending[index].request.segmentID == segment.id {
+            let previous = pending[index]
+            if !segment.isFinal {
+                guard !previous.request.isFinal else { return }
+                if previous.request.targetLanguage == target, previous.request.sourceLanguage == segment.language {
+                    if previous.request == request { return }
+                    // Let the in-flight preview finish. Coalesce new words at the original deadline.
+                    if running[previous.id] != nil { continue }
+                    readyAt = previous.readyAt
+                }
+            }
+            cancel(at: index)
         }
 
         if segment.language == target {
@@ -46,23 +63,17 @@ public actor TranslationScheduler {
             return
         }
 
-        if pending.count == limit {
+        while pending.count >= queueLimit {
             if let preview = pending.firstIndex(where: { !$0.request.isFinal }) {
                 cancel(at: preview)
-            } else if segment.isFinal {
-                cancel(at: 0)
             } else {
-                return
+                // Slow the producer instead of evicting an unrelated confirmed sentence.
+                guard segment.isFinal, let task = running.values.first else { return }
+                await task.value
+                guard !finished, !Task.isCancelled else { return }
             }
         }
-        let request = TranslationRequest(
-            segmentID: segment.id, sourceLanguage: segment.language, targetLanguage: target,
-            sourceText: segment.sourceText, isFinal: segment.isFinal
-        )
-        let job = Job(
-            request: request, primary: primary, fallback: fallback,
-            readyAt: clock.now + (segment.isFinal ? .zero : .milliseconds(500))
-        )
+        let job = Job(request: request, primary: primary, fallback: fallback, readyAt: readyAt)
         if segment.isFinal, let firstPreview = pending.firstIndex(where: { !$0.request.isFinal }) {
             pending.insert(job, at: firstPreview)
         } else {
@@ -83,17 +94,28 @@ public actor TranslationScheduler {
     }
 
     public func finish() async {
-        cancelAll()
+        finished = true
+        for index in pending.indices.reversed() where !pending[index].request.isFinal {
+            cancel(at: index)
+        }
+        startPending()
+        while let task = running.values.first { await task.value }
         continuation.finish()
-        let tasks = Array(running.values)
-        for task in tasks { await task.value }
     }
 
     private func startPending() {
         wakeUpTask?.cancel()
         wakeUpTask = nil
         let now = clock.now
-        for job in pending where running.count < limit && running[job.id] == nil && job.readyAt <= now {
+        var deadline: ContinuousClock.Instant?
+        for job in pending where running.count < concurrencyLimit && running[job.id] == nil {
+            if !job.request.isFinal, pending.contains(where: {
+                $0.request.segmentID == job.request.segmentID && running[$0.id] != nil
+            }) { continue }
+            if job.readyAt > now {
+                deadline = min(deadline ?? job.readyAt, job.readyAt)
+                continue
+            }
             running[job.id] = Task {
                 await translate(job)
                 running[job.id] = nil
@@ -103,8 +125,8 @@ public actor TranslationScheduler {
         }
 
         // Debouncing a preview does not reserve a provider slot.
-        if running.count < limit, let next = pending.first(where: { running[$0.id] == nil }) {
-            wakeUpTask = Task { [clock, deadline = next.readyAt] in
+        if running.count < concurrencyLimit, let deadline {
+            wakeUpTask = Task { [clock] in
                 try? await clock.sleep(until: deadline)
                 guard !Task.isCancelled else { return }
                 startPending()
@@ -122,6 +144,8 @@ public actor TranslationScheduler {
             } catch {
                 try Task.checkCancellation()
                 guard !(error is CancellationError), let fallback = job.fallback else { throw error }
+                try await fallback.prepare(source: request.sourceLanguage, target: request.targetLanguage)
+                try Task.checkCancellation()
                 result = try await fallback.translate(request)
             }
             await emit(.translated(segmentID: request.segmentID, text: result.translatedText,

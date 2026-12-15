@@ -87,6 +87,68 @@ import Testing
     #expect(next[0].isFinal == false)
 }
 
+@Test(arguments: ["Meet at two.", "Meet at the main entrance at two."])
+func cumulativeCorrectionKeepsSentenceIDsAndTheEntireNextSentence(corrected: String) {
+    var segmenter = ProgressiveSentenceSegmenter()
+    var raw = TranscriptSegment(startTime: .zero, language: .english,
+                                sourceText: "Meet at the gate. Bring", isFinal: false)
+    let first = segmenter.observe(raw)
+    raw.sourceText = corrected + " Bring your ticket."
+    raw.isFinal = true
+    let final = segmenter.observe(raw)
+    #expect(final.map(\.sourceText) == [corrected, "Bring your ticket."])
+    #expect(final.map(\.id) == first.map(\.id))
+    #expect(final.allSatisfy { $0.isFinal })
+}
+
+@Test(arguments: [false, true])
+func retractedPreviewIsNeitherShownNorCommittedAtSilence(final: Bool) async throws {
+    var segmenter = ProgressiveSentenceSegmenter()
+    let store = SegmentStore()
+    var raw = TranscriptSegment(startTime: .zero, language: .english,
+                                sourceText: "We are done. Maybe", isFinal: false)
+    let first = segmenter.observe(raw)
+    for segment in first { await store.merge(.segment(segment)) }
+    let preview = try #require(first.last)
+    #expect(!preview.isFinal)
+    let microphone = TranscriptSegment(startTime: .zero, language: .english,
+                                       sourceText: "Other input", isFinal: false, audioSource: .microphone)
+    await store.merge(.segment(microphone))
+    raw.sourceText = "We are done."
+    raw.isFinal = final
+    for event in segmenter.events(for: raw) { await store.merge(event) }
+    #expect(segmenter.finalize(at: .seconds(2)) == nil)
+    let visible = await store.applyTranslation(segmentID: preview.id, text: "Late", isFinal: false)
+    #expect(visible.map(\.sourceText) == ["We are done.", "Other input"])
+}
+
+@Test func latePunctuationCorrectsTheEndpointInsteadOfStartingAnotherTranslation() {
+    var segmenter = ProgressiveSentenceSegmenter()
+    var raw = TranscriptSegment(startTime: .zero, language: .japanese,
+                                sourceText: "こんにちは", isFinal: false)
+    _ = segmenter.observe(raw)
+    let endpoint = segmenter.finalize(at: .seconds(1))
+    raw.sourceText += "。次の話です。"
+    raw.isFinal = true
+    let final = segmenter.observe(raw)
+    #expect(final.map(\.sourceText) == ["こんにちは。", "次の話です。"])
+    #expect(final.first?.id == endpoint?.id)
+    #expect(final.first?.endTime == endpoint?.endTime)
+}
+
+@Test func anEndpointInsideAnEnglishWordDoesNotProduceAStandaloneSuffix() {
+    var segmenter = ProgressiveSentenceSegmenter()
+    var raw = TranscriptSegment(startTime: .zero, language: .english,
+                                sourceText: "Open the app", isFinal: false)
+    _ = segmenter.observe(raw)
+    let endpoint = segmenter.finalize(at: .seconds(1))
+    raw.sourceText = "Open the application."
+    raw.isFinal = true
+    let final = segmenter.observe(raw)
+    #expect(final.map(\.sourceText) == [raw.sourceText])
+    #expect(final.first?.id == endpoint?.id)
+}
+
 @Test func displaySegmentGrouperKeepsSoftEndpointsOnTheSameLine() {
     let fragments = [
         TranscriptSegment(

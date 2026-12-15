@@ -1,4 +1,4 @@
-# OST 0.3.4 Manual QA
+# OST 0.3.5 Manual QA
 
 Use this checklist for a release candidate built on macOS 26 or later on Apple Silicon.
 
@@ -17,7 +17,7 @@ Use this checklist for a release candidate built on macOS 26 or later on Apple S
 - Run `script/test.sh` and confirm the Xcode unit tests pass.
 - Run `script/verify_privacy.sh --static`.
 - Build the Release configuration for `platform=macOS,arch=arm64`.
-- Verify `CFBundleShortVersionString` is `0.3.4` and `CFBundleVersion` is `10`.
+- Verify `CFBundleShortVersionString` is `0.3.5` and `CFBundleVersion` is `11`.
 - Verify the app and embedded XPC with `codesign --verify --deep --strict`.
 - Confirm the main app has no network client entitlement and the downloader XPC does.
 
@@ -26,7 +26,7 @@ Use this checklist for a release candidate built on macOS 26 or later on Apple S
 - Launch the packaged app and confirm the OST icon appears in the menu bar without a Dock icon.
 - On a clean first launch, confirm the overlay is unlocked and can be moved or resized; after locking it, relaunch and confirm the saved lock choice is restored.
 - Choose **Settings…** and confirm the Settings window opens in front as the active key window.
-- Open Settings > General. Make sure that Version shows `0.3.4 (10)` and matches the app bundle.
+- Open Settings > General. Make sure that Version shows `0.3.5 (11)` and matches the app bundle.
 - Select an MLX transcription model that is not downloaded, start capture, and confirm macOS requests System Audio Capture permission before opening Model settings.
 - Switch to Apple Speech after selecting automatic input, then start capture and confirm the input is repaired to a fixed language instead of opening Model settings.
 - Deny permission and confirm OST shows a clear error and a button to open the relevant System Settings page.
@@ -42,6 +42,8 @@ Use this checklist for a release candidate built on macOS 26 or later on Apple S
 - Confirm the current translation preview uses its reserved two lines and never covers confirmed translations.
 - Confirm EPD stabilizes translation without forcing a new visible line after every pause.
 - Confirm the newest content remains visible at the bottom of each area.
+- Alternate short and wrapped translations with the combined overlay set to two confirmed lines. Check that two short translations fit above the preview even when the translation font is larger than the transcript font.
+- Speak continuously, then stop during a short phrase. Check the last confirmed translation in the overlay and, if enabled, the session file.
 
 ## Long capture sessions
 
@@ -58,6 +60,7 @@ The test processes 100,000 synthetic segments. It measures peak resident memory 
 - Record continuously with session files enabled for at least one hour.
 - Record memory use in Activity Monitor after warm-up and every 15 minutes.
 - Scroll back after 1,000 confirmed segments and inspect both live previews.
+- Continue past 3,000 segments with alternating short and long translations. Check for blank history or a frozen scroll position as old rows expire. Scroll up to read earlier results, then return to the bottom and verify automatic following resumes.
 - Compare the first and last saved lines with the corresponding spoken phrases.
 - Stop and restart ten times. Look for a rising memory baseline after each stop.
 - Repeat with Apple Speech, Qwen3 ASR, and both audio inputs. Record the model and hardware.
@@ -129,7 +132,7 @@ The test processes 100,000 synthetic segments. It measures peak resident memory 
 
 ## Packaging
 
-- Extract `OST-0.3.4-macos-arm64.zip` to a clean directory.
+- Extract `OST-0.3.5-macos-arm64.zip` to a clean directory.
 - Confirm the executable is arm64 and the app contains `en`, `zh-Hans`, `ja`, and `ko` resources.
 - Re-run strict code-sign verification on the extracted app.
 - Launch the extracted app. If quarantine blocks the ad-hoc build, follow the README note and record the exact Gatekeeper message.

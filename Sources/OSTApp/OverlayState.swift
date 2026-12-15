@@ -7,8 +7,19 @@ final class OverlayState: ObservableObject {
     @Published var segments: [TranscriptSegment] = [] {
         didSet {
             let finalized = segments.prefix(while: \.isFinal)
-            if !finalized.elementsEqual(oldValue.prefix(finalizedCount)) {
-                groupedFinalized = DisplaySegmentGrouper.group(Array(finalized))
+            var common = 0
+            while common < min(finalized.count, finalizedCount), finalized[common] == oldValue[common] {
+                common += 1
+            }
+            if common != finalizedCount || common != finalized.count {
+                // A correction to the last group can join it to the preceding group.
+                if let previous = groupedFinalized.dropLast().last,
+                   let start = finalized.prefix(common).lastIndex(where: { $0.id == previous.id }) {
+                    groupedFinalized.removeLast(2)
+                    groupedFinalized += DisplaySegmentGrouper.group(Array(finalized[start...]))
+                } else {
+                    groupedFinalized = DisplaySegmentGrouper.group(Array(finalized))
+                }
                 finalizedCount = finalized.count
             }
             let trailing = segments.dropFirst(finalizedCount)

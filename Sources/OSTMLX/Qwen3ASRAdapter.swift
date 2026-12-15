@@ -123,6 +123,11 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
         return stream
     }
 
+    public func finish() async {
+        await runTask?.value
+        await stop()
+    }
+
     public func stop() async {
         runTask?.cancel()
         await runTask?.value

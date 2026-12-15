@@ -14,9 +14,7 @@ public actor MicrophoneCapture {
     private var configurationObserver: NSObjectProtocol?
     private var processingTask: Task<Void, Never>?
     private var reconfigurationTask: Task<Void, Never>?
-    private var audioStream: AsyncStream<PCMChunk>?
-    private var continuation: AsyncStream<PCMChunk>.Continuation?
-    private var emittedSamples: Int64 = 0
+    private var audioStream: PCMChunkStream?
 
     public nonisolated let failures: AsyncStream<MicrophoneCaptureError>
     private let failureContinuation: AsyncStream<MicrophoneCaptureError>.Continuation
@@ -28,20 +26,19 @@ public actor MicrophoneCapture {
     }
 
     public func start() async throws -> AsyncStream<PCMChunk> {
-        if let audioStream, engine != nil { return audioStream }
+        if let audioStream, engine != nil { return audioStream.stream }
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             throw MicrophoneCaptureError.permissionDenied
         }
-        let pair = AsyncStream<PCMChunk>.makeStream(bufferingPolicy: .bufferingNewest(8))
-        audioStream = pair.stream
-        continuation = pair.continuation
+        let audio = PCMChunkStream()
+        audioStream = audio
         do {
             try startResources()
         } catch {
             stop()
             throw error
         }
-        return pair.stream
+        return audio.stream
     }
 
     isolated deinit { stop() }
@@ -50,10 +47,8 @@ public actor MicrophoneCapture {
         reconfigurationTask?.cancel()
         reconfigurationTask = nil
         stopResources()
-        continuation?.finish()
-        continuation = nil
+        audioStream?.finish()
         audioStream = nil
-        emittedSamples = 0
     }
 
     public func suspendForSleep() {
@@ -169,9 +164,7 @@ public actor MicrophoneCapture {
 
     private func emit(_ samples: [Float], from worker: AudioSampleRingBuffer) {
         guard ring === worker else { return }
-        let start = Duration.seconds(Double(emittedSamples) / PCMConverter.outputSampleRate)
-        continuation?.yield(PCMChunk(samples: samples, startTime: start))
-        emittedSamples += Int64(samples.count)
+        audioStream?.append(samples)
     }
 
     private func processingFailed(_ worker: AudioSampleRingBuffer) {

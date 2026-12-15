@@ -268,15 +268,28 @@ public enum OverlaySizing {
         case .both:
             break
         }
-        let confirmedLines = Double(min(max(lineCount, 2), 10))
-        let previewLines = Double(previewLineCount)
-        let sourcePreviewLines = previewLines * (microphoneMode.isEnabled ? 2 : 1)
-        let translationPreviewLines = previewLines * (microphoneMode.translates(.microphone) ? 2 : 1)
-        let requestedHeight = sourceFontSize * 1.25 * (confirmedLines + sourcePreviewLines)
-            + translationFontSize * 1.25 * confirmedLines
-            + (previewFontSize ?? translationFontSize) * 1.25 * translationPreviewLines
-            + 52
-        return CGSize(width: 720, height: cappedHeight(requestedHeight, maximumHeight: maximumHeight))
+        let source = trackHeight(lineCount: lineCount, fontSize: sourceFontSize,
+                                 microphoneEnabled: microphoneMode.isEnabled)
+        let translation = trackHeight(lineCount: lineCount, fontSize: translationFontSize,
+                                      previewFontSize: previewFontSize,
+                                      microphoneEnabled: microphoneMode.translates(.microphone))
+        let height = source + translation + 28 + dividerHeight
+        return CGSize(width: 720, height: cappedHeight(height, maximumHeight: maximumHeight))
+    }
+
+    public static let dividerHeight = 17.0 // Two 8 pt gaps and the separator.
+    public static let rowSpacing = 5.0
+
+    public static func trackHeight(
+        lineCount: Int,
+        fontSize: Double,
+        previewFontSize: Double? = nil,
+        microphoneEnabled: Bool
+    ) -> Double {
+        let confirmed = Double(min(max(lineCount, 2), 10))
+        let history = ceil(fontSize * 1.25) * confirmed + rowSpacing * (confirmed - 1)
+        let preview = ceil((previewFontSize ?? fontSize) * 1.25) * Double(previewLineCount)
+        return history + (preview + rowSpacing) * (microphoneEnabled ? 2 : 1)
     }
 
     public static func sourceSize(
@@ -285,8 +298,8 @@ public enum OverlaySizing {
         microphoneMode: MicrophoneMode = .off,
         maximumHeight: Double
     ) -> CGSize {
-        let lines = Double(min(max(lineCount, 2), 10) + previewLineCount * (microphoneMode.isEnabled ? 2 : 1))
-        let requestedHeight = fontSize * 1.25 * lines + 28
+        let requestedHeight = trackHeight(lineCount: lineCount, fontSize: fontSize,
+                                          microphoneEnabled: microphoneMode.isEnabled) + 28
         return CGSize(width: 720, height: cappedHeight(requestedHeight, maximumHeight: maximumHeight))
     }
 
@@ -297,11 +310,9 @@ public enum OverlaySizing {
         microphoneMode: MicrophoneMode = .off,
         maximumHeight: Double
     ) -> CGSize {
-        let confirmedLines = Double(min(max(lineCount, 2), 10))
-        let previewLines = Double(previewLineCount * (microphoneMode.translates(.microphone) ? 2 : 1))
-        let requestedHeight = fontSize * 1.25 * confirmedLines
-            + (previewFontSize ?? fontSize) * 1.25 * previewLines
-            + 28
+        let requestedHeight = trackHeight(lineCount: lineCount, fontSize: fontSize,
+                                          previewFontSize: previewFontSize,
+                                          microphoneEnabled: microphoneMode.translates(.microphone)) + 28
         return CGSize(width: 720, height: cappedHeight(requestedHeight, maximumHeight: maximumHeight))
     }
 

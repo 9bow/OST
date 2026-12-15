@@ -82,8 +82,8 @@ import Testing
         lineCount: 3, sourceFontSize: 20, translationFontSize: 28,
         microphoneMode: .transcriptionAndTranslation, maximumHeight: 2_000
     )
-    #expect(transcription.height - off.height == 50)
-    #expect(translated.height - transcription.height == 70)
+    #expect(transcription.height - off.height == 55)
+    #expect(translated.height - transcription.height == 75)
     #expect(OverlaySizing.translationSize(
         lineCount: 3, fontSize: 28, microphoneMode: .transcription, maximumHeight: 2_000
     ) == OverlaySizing.translationSize(lineCount: 3, fontSize: 28, maximumHeight: 2_000))

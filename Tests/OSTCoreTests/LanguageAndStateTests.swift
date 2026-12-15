@@ -19,6 +19,7 @@ private actor LimitedTranscriptionProvider: TranscriptionProvider {
         AsyncThrowingStream { $0.finish() }
     }
 
+    func finish() {}
     func stop() {}
 }
 
@@ -237,8 +238,8 @@ func subtitleDisplayModeRoundTrips(layout: OverlayLayout, mode: SubtitleDisplayM
         displayMode: .translationOnly,
         maximumHeight: 900
     )
-    #expect(sourceOnly.height == 153)
-    #expect(translationOnly.height == 233)
+    #expect(sourceOnly.height == 168)
+    #expect(translationOnly.height == 248)
 }
 
 @Test func appDisplayLanguageSupportsFourLocalesAndDefaultsToEnglish() {
@@ -309,6 +310,18 @@ func subtitleDisplayModeRoundTrips(layout: OverlayLayout, mode: SubtitleDisplayM
     #expect(MLXPromptDefaults.transcription.contains("Output only the transcript text"))
 }
 
+@Test func mlxTranslationRespectsChineseScriptWithoutChangingASRLanguageNames() {
+    let rendered = MLXPromptDefaults.renderTranslation(
+        template: "{source_language} to {target_language}",
+        source: .chineseSimplified, target: .chineseTraditional
+    )
+    #expect(rendered == "Simplified Chinese to Traditional Chinese")
+    #expect(SupportedLanguage.chineseTraditional.modelLanguageName == "Chinese")
+    #expect(MLXModelOutputSanitizer.translation(
+        "Traditional Chinese：謝謝", prompt: rendered, sourceText: "Thank you.", target: .chineseTraditional
+    ) == "謝謝")
+}
+
 @Test func mlxTranslationOutputRemovesPromptEchoAndUsesTheLastLabeledResult() {
     let prompt = MLXPromptDefaults.renderTranslation(
         template: MLXPromptDefaults.translation,
@@ -356,7 +369,7 @@ func subtitleDisplayModeRoundTrips(layout: OverlayLayout, mode: SubtitleDisplayM
     )
     #expect(tenLines.height > threeLines.height)
     #expect(threeLines.width == tenLines.width)
-    #expect(threeLines.height == 352)
+    #expect(threeLines.height == 375)
 }
 
 @Test func overlayHeightAddsTwoPreviewLinesBeyondConfirmedHistory() {
@@ -371,8 +384,8 @@ func subtitleDisplayModeRoundTrips(layout: OverlayLayout, mode: SubtitleDisplayM
         fontSize: 20,
         maximumHeight: 900
     )
-    #expect(combined.height == 472)
-    #expect(source.height == 203)
+    #expect(combined.height == 515)
+    #expect(source.height == 228)
 }
 
 @Test func translationPreviewFontSizeChangesOnlyItsReservedHeight() {
@@ -389,8 +402,8 @@ func subtitleDisplayModeRoundTrips(layout: OverlayLayout, mode: SubtitleDisplayM
         previewFontSize: 40,
         maximumHeight: 900
     )
-    #expect(combined.height == 502)
-    #expect(translation.height == 303)
+    #expect(combined.height == 545)
+    #expect(translation.height == 328)
 }
 
 @Test func permissionAndLanguagePackFailuresRemainDistinct() {

@@ -217,7 +217,7 @@ struct SettingsView: View {
                     TextEditor(text: mlxTranslationPromptBinding)
                         .font(.system(.body, design: .monospaced))
                         .frame(minHeight: 110)
-                        .accessibilityLabel("MLX 번역 프롬프트")
+                        .accessibilityLabel(t("MLX translation prompt"))
                     Text(t("{source_language} and {target_language} are replaced with the selected language names. Leave this empty to use the default prompt. Changes apply to the next translation."))
                         .font(.caption)
                         .foregroundStyle(.secondary)

@@ -66,9 +66,8 @@ public actor CoreAudioTapCapture {
     private var resources: Resources?
     private var processingTask: Task<Void, Never>?
     private var reconfigurationTask: Task<Void, Never>?
-    private var continuation: AsyncStream<PCMChunk>.Continuation?
-    private var audioStream: AsyncStream<PCMChunk>?
-    private var emittedSamples: Int64 = 0
+    private var audioStream: PCMChunkStream?
+
     public nonisolated let events: AsyncStream<CoreAudioCaptureEvent>
     private let eventContinuation: AsyncStream<CoreAudioCaptureEvent>.Continuation
 
@@ -79,19 +78,12 @@ public actor CoreAudioTapCapture {
     }
 
     public func start() throws -> AsyncStream<PCMChunk> {
-        if let audioStream, resources != nil { return audioStream }
+        if let audioStream, resources != nil { return audioStream.stream }
 
-        let stream: AsyncStream<PCMChunk>
-        if let existing = audioStream {
-            stream = existing
-        } else {
-            let pair = AsyncStream<PCMChunk>.makeStream(bufferingPolicy: .bufferingNewest(8))
-            stream = pair.stream
-            audioStream = pair.stream
-            continuation = pair.continuation
-        }
+        let audio = audioStream ?? PCMChunkStream()
+        audioStream = audio
         try startResources()
-        return stream
+        return audio.stream
     }
 
     isolated deinit { stop() }
@@ -100,10 +92,8 @@ public actor CoreAudioTapCapture {
         reconfigurationTask?.cancel()
         reconfigurationTask = nil
         stopResources()
-        continuation?.finish()
-        continuation = nil
+        audioStream?.finish()
         audioStream = nil
-        emittedSamples = 0
         eventContinuation.yield(.stopped)
     }
 
@@ -298,9 +288,7 @@ public actor CoreAudioTapCapture {
 
     private func emit(_ samples: [Float], from worker: Resources) {
         guard resources === worker else { return }
-        let start = Duration.seconds(Double(emittedSamples) / PCMConverter.outputSampleRate)
-        continuation?.yield(PCMChunk(samples: samples, startTime: start))
-        emittedSamples += Int64(samples.count)
+        audioStream?.append(samples)
     }
 
     private func processingFailed(_ worker: Resources) {
@@ -327,8 +315,7 @@ public actor CoreAudioTapCapture {
             eventContinuation.yield(.failed(
                 error as? CoreAudioTapError ?? .reconfigurationFailed
             ))
-            continuation?.finish()
-            continuation = nil
+            audioStream?.finish()
             audioStream = nil
         }
     }

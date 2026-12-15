@@ -67,159 +67,117 @@ public struct EndpointDetector: Sendable {
 }
 
 public struct ProgressiveSentenceSegmenter: Sendable {
-    private struct State: Sendable {
-        var committedCharacters = 0
-        var pendingID = UUID()
-        var latestCharacterCount = 0
-        var latestRemainder = ""
-        var nextStartTime: Duration
-        var template: TranscriptSegment
-    }
-
-    private var states: [UUID: State] = [:]
     private var activeRawID: UUID?
+    private var pending: TranscriptSegment?
+    private var committed: [(segment: TranscriptSegment, endOffset: Int)] = []
+    private var skippedCharacters = 0
+    private var latestCharacterCount = 0
 
     public init() {}
 
     public mutating func observe(_ raw: TranscriptSegment) -> [TranscriptSegment] {
-        var output: [TranscriptSegment] = []
-        if let activeRawID, activeRawID != raw.id {
-            if let previous = finalize(rawID: activeRawID, at: raw.startTime) {
-                output.append(previous)
+        events(for: raw).compactMap(\.segment)
+    }
+
+    public mutating func events(for raw: TranscriptSegment) -> [TranscriptEvent] {
+        var output: [TranscriptEvent] = []
+        if activeRawID != raw.id {
+            if let previous = finalize(at: raw.startTime) {
+                output.append(.segment(previous))
             }
-            states[activeRawID] = nil
-        }
-        activeRawID = raw.id
-
-        var state = states[raw.id] ?? State(
-            nextStartTime: raw.startTime,
-            template: raw
-        )
-        state.template = raw
-        let fullText = raw.sourceText
-        state.template.sourceText = ""
-        state.latestCharacterCount = fullText.count
-        state.committedCharacters = min(state.committedCharacters, state.latestCharacterCount)
-        let uncommitted = String(fullText.dropFirst(state.committedCharacters))
-
-        let split = stableSentenceSplit(uncommitted, includeTrailing: raw.isFinal)
-        var currentID = state.pendingID
-        for sentence in split.sentences where !sentence.isEmpty {
-            output.append(makeSegment(
-                from: raw,
-                id: currentID,
-                startTime: state.nextStartTime,
-                text: sentence,
-                isFinal: true
-            ))
-            currentID = UUID()
-            state.nextStartTime = raw.endTime ?? state.nextStartTime
+            reset()
+            activeRawID = raw.id
         }
 
-        state.pendingID = currentID
-        state.committedCharacters += split.consumedPrefix.count
-        state.latestRemainder = split.remainder
-
-        if raw.isFinal {
-            if !split.remainder.isEmpty {
-                output.append(makeSegment(
-                    from: raw,
-                    id: currentID,
-                    startTime: state.nextStartTime,
-                    text: split.remainder,
-                    isFinal: true
-                ))
+        // A cumulative result can revise words or insert punctuation before the
+        // preview. Match recent sentences by content before slicing off the tail.
+        var rest = raw.sourceText.dropFirst(skippedCharacters)
+        var offset = skippedCharacters
+        for index in committed.indices {
+            let previous = committed[index].segment.sourceText
+            let text = rest.drop(while: \.isWhitespace)
+            guard !text.isEmpty else { break }
+            let sentence: Substring
+            let tail = text.dropFirst(previous.count)
+            let extendsWord = raw.language == .english && previous.last?.isLetter == true
+                && tail.first?.isLetter == true
+            if text.hasPrefix(previous), !extendsWord {
+                let punctuation = tail.prefix { ".?!。？！,，、".contains($0) }
+                sentence = text[..<punctuation.endIndex]
+            } else {
+                let revised = Self.sentences(in: String(text))
+                guard let first = revised.first, raw.isFinal || revised.count > 1 else { return output }
+                sentence = first
             }
-            states[raw.id] = nil
-            if activeRawID == raw.id { activeRawID = nil }
-        } else {
-            states[raw.id] = state
-            if !split.remainder.isEmpty {
-                output.append(makeSegment(
-                    from: raw,
-                    id: currentID,
-                    startTime: state.nextStartTime,
-                    text: split.remainder,
-                    isFinal: false
-                ))
+            offset += rest.prefix(while: \.isWhitespace).count + sentence.count
+            rest = text.dropFirst(sentence.count)
+            committed[index].endOffset = offset
+            if previous != sentence {
+                committed[index].segment.sourceText = String(sentence)
+                output.append(.segment(committed[index].segment))
             }
         }
+
+        latestCharacterCount = offset + rest.count
+        let sentences = Self.sentences(in: String(rest))
+        if sentences.isEmpty, let pending {
+            output.append(.discardPreview(pending.id))
+            self.pending = nil
+        }
+        for (index, sentence) in sentences.enumerated() {
+            let final = raw.isFinal || index < sentences.count - 1
+            let segment = TranscriptSegment(
+                id: pending?.id ?? UUID(),
+                startTime: pending?.startTime ?? committed.last?.segment.endTime ?? raw.startTime,
+                endTime: raw.endTime,
+                language: raw.language,
+                sourceText: String(sentence),
+                isFinal: final,
+                audioSource: raw.audioSource
+            )
+            output.append(.segment(segment))
+            if final {
+                offset += rest.prefix(while: \.isWhitespace).count + sentence.count
+                rest = rest.drop(while: \.isWhitespace).dropFirst(sentence.count)
+                commit(segment, endOffset: offset)
+            } else {
+                pending = segment
+            }
+        }
+        if raw.isFinal { reset() }
         return output
     }
 
     public mutating func finalize(at endTime: Duration) -> TranscriptSegment? {
-        guard let activeRawID else { return nil }
-        return finalize(rawID: activeRawID, at: endTime)
-    }
-
-    public mutating func reset() {
-        states.removeAll(keepingCapacity: false)
-        activeRawID = nil
-    }
-
-    private mutating func finalize(rawID: UUID, at endTime: Duration) -> TranscriptSegment? {
-        guard var state = states[rawID], !state.latestRemainder.isEmpty else { return nil }
-        var segment = makeSegment(
-            from: state.template,
-            id: state.pendingID,
-            startTime: state.nextStartTime,
-            text: state.latestRemainder,
-            isFinal: true
-        )
+        guard var segment = pending else { return nil }
+        segment.isFinal = true
         segment.endTime = endTime
-        state.committedCharacters = state.latestCharacterCount
-        state.pendingID = UUID()
-        state.latestRemainder = ""
-        state.nextStartTime = endTime
-        states[rawID] = state
+        commit(segment, endOffset: latestCharacterCount)
         return segment
     }
 
-    private func makeSegment(
-        from raw: TranscriptSegment,
-        id: UUID,
-        startTime: Duration,
-        text: String,
-        isFinal: Bool
-    ) -> TranscriptSegment {
-        TranscriptSegment(
-            id: id,
-            startTime: startTime,
-            endTime: raw.endTime,
-            language: raw.language,
-            sourceText: text.trimmingCharacters(in: .whitespacesAndNewlines),
-            isFinal: isFinal
-        )
+    public mutating func reset() {
+        self = Self()
     }
 
-    private func stableSentenceSplit(
-        _ text: String,
-        includeTrailing: Bool
-    ) -> (sentences: [String], consumedPrefix: String, remainder: String) {
-        guard !text.isEmpty else { return ([], "", "") }
+    private mutating func commit(_ segment: TranscriptSegment, endOffset: Int) {
+        pending = nil
+        // Keep a short correction window even if the provider never resets its raw ID.
+        if committed.count == 4 { skippedCharacters = committed.removeFirst().endOffset }
+        committed.append((segment, endOffset))
+    }
+
+    private static func sentences(in text: String) -> [Substring] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
         let tokenizer = NLTokenizer(unit: .sentence)
-        tokenizer.string = text
-        var ranges: [Range<String.Index>] = []
-        tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
-            ranges.append(range)
+        tokenizer.string = trimmed
+        var sentences: [Substring] = []
+        tokenizer.enumerateTokens(in: trimmed.startIndex..<trimmed.endIndex) { range, _ in
+            let sentence = trimmed[range].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !sentence.isEmpty { sentences.append(sentence[...]) }
             return true
         }
-        guard !ranges.isEmpty else {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return includeTrailing ? ([trimmed], text, "") : ([], "", trimmed)
-        }
-
-        let stableCount = includeTrailing ? ranges.count : max(0, ranges.count - 1)
-        let stableRanges = ranges.prefix(stableCount)
-        let sentences = stableRanges.map { range in
-            String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }.filter { !$0.isEmpty }
-        guard let lastStable = stableRanges.last else {
-            return ([], "", text.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        let consumedPrefix = String(text[..<lastStable.upperBound])
-        let remainder = String(text[lastStable.upperBound...])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return (sentences, consumedPrefix, remainder)
+        return sentences.isEmpty ? [trimmed[...]] : sentences
     }
 }

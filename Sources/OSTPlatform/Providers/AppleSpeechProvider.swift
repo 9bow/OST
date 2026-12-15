@@ -142,7 +142,7 @@ public actor AppleSpeechProvider: TranscriptionProvider {
             return AsyncThrowingStream { $0.finish(throwing: AppleSpeechProviderError.notPrepared) }
         }
 
-        let inputPair = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(32))
+        let inputPair = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(100))
         inputContinuation = inputPair.continuation
 
         let outputPair = AsyncThrowingStream<TranscriptEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(32))
@@ -197,9 +197,9 @@ public actor AppleSpeechProvider: TranscriptionProvider {
                         sourceText: String(result.text.characters),
                         isFinal: result.isFinal
                     )
-                    let segments = await self?.observe(rawSegment) ?? [rawSegment]
-                    for segment in segments {
-                        await outputPair.continuation.emit(.segment(segment))
+                    let events = await self?.observe(rawSegment) ?? [.segment(rawSegment)]
+                    for event in events {
+                        await outputPair.continuation.emit(event)
                     }
                 }
                 outputPair.continuation.finish()
@@ -217,6 +217,11 @@ public actor AppleSpeechProvider: TranscriptionProvider {
             resultTask.cancel()
         }
         return outputPair.stream
+    }
+
+    public func finish() async {
+        await feedTask?.value
+        await stop()
     }
 
     public func stop() async {
@@ -321,8 +326,8 @@ public actor AppleSpeechProvider: TranscriptionProvider {
         endpointSilenceSeconds
     }
 
-    private func observe(_ segment: TranscriptSegment) -> [TranscriptSegment] {
-        sentenceSegmenter.observe(segment)
+    private func observe(_ segment: TranscriptSegment) -> [TranscriptEvent] {
+        sentenceSegmenter.events(for: segment)
     }
 
     private func finalizeCurrentSegment(at endTime: Duration) -> TranscriptSegment? {

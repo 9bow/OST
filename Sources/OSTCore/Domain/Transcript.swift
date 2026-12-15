@@ -50,6 +50,7 @@ public struct TranscriptSegment: Identifiable, Sendable, Equatable {
 
 public enum TranscriptEvent: Sendable, Equatable {
     case segment(TranscriptSegment)
+    case discardPreview(UUID)
     case unsupportedLanguage
     case silence
     case overload
@@ -62,10 +63,15 @@ public enum TranscriptEvent: Sendable, Equatable {
 
 public extension AsyncThrowingStream<TranscriptEvent, Error>.Continuation {
     // Providers use bufferingOldest so a full queue rejects the incoming event.
-    // A preview can be superseded. A final waits for the consumer to catch up.
+    // Finals and retractions must reach the consumer even when the queue is full.
     func emit(_ event: TranscriptEvent) async {
         while !Task.isCancelled {
-            guard case .dropped = yield(event), event.segment?.isFinal == true else { return }
+            guard case .dropped = yield(event) else { return }
+            switch event {
+            case .discardPreview: break
+            case .segment(let segment) where segment.isFinal: break
+            default: return
+            }
             try? await Task.sleep(for: .milliseconds(10))
         }
     }

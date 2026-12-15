@@ -1,6 +1,35 @@
 @preconcurrency import AVFoundation
-import OSTPlatform
+@testable import OSTPlatform
 import Testing
+
+@Test func convertedStreamKeepsShortBurstsAndFlushesTheLastPartialFrame() async {
+    var audio = PCMChunkStream()
+    let samples = (0..<16_117).map(Float.init)
+    for start in stride(from: 0, to: samples.count, by: 173) {
+        audio.append(Array(samples[start...].prefix(173)))
+    }
+    audio.finish()
+
+    var received: [Float] = []
+    for await chunk in audio.stream {
+        #expect(chunk.startTime == .seconds(Double(received.count) / chunk.sampleRate))
+        #expect(chunk.samples.count == min(320, samples.count - received.count))
+        received += chunk.samples
+    }
+    #expect(received == samples)
+}
+
+@Test func overloadedAudioStreamKeepsOnlyTheLastTwoSecondsWithOriginalTimestamps() async {
+    var audio = PCMChunkStream()
+    audio.append([Float](repeating: 0, count: 48_000))
+    audio.finish()
+    var iterator = audio.stream.makeAsyncIterator()
+    let first = await iterator.next()
+    #expect(first?.startTime == .seconds(1))
+    var total = first?.samples.count ?? 0
+    while let chunk = await iterator.next() { total += chunk.samples.count }
+    #expect(total == 32_000)
+}
 
 @Test func ringBufferIsBoundedAndWraps() {
     let ring = AudioSampleRingBuffer(capacity: 5)

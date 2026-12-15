@@ -11,17 +11,25 @@ struct MenuBarView: View {
             if let language = model.overlayState.detectedLanguage {
                 Text("\(t("Detected:")) \(AppCopy.languageName(language, displayLanguage: model.preferences.appDisplayLanguage))")
             }
+            switch model.captureState {
+            case .failed(.permissionDenied), .failed(.permissionRevoked):
+                Button(t("Open System Audio Permission Settings")) { model.openAudioPrivacySettings() }
+            case .failed(.microphonePermissionDenied):
+                Button(t("Open Microphone Permission Settings")) { model.openMicrophonePrivacySettings() }
+            default:
+                EmptyView()
+            }
 
             Divider()
 
-            Button(model.captureState == .running ? t("Stop") : t("Start")) {
-                Task {
-                    if model.captureState == .running {
-                        await model.stop()
-                    } else {
-                        await model.start()
-                    }
-                }
+            switch model.captureState {
+            case .idle, .failed:
+                Button(t("Start")) { Task { await model.start() } }
+            case .requestingPermission, .preparingModels:
+                Button(t("Cancel")) { Task { await model.stop() } }
+            case .running, .stopping:
+                Button(t("Stop")) { Task { await model.stop() } }
+                    .disabled(model.captureState == .stopping)
             }
 
             Picker(t("Input language"), selection: sourceModeBinding) {

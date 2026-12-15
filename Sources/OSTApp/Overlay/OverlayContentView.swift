@@ -66,15 +66,27 @@ struct OverlayContentView: View {
     private var content: some View {
         switch kind {
         case .combined:
-            VStack(alignment: preferences.subtitleAlignment.horizontalAlignment, spacing: 8) {
-                if preferences.subtitleDisplayMode.showsSource {
-                    sourceText
-                }
-                if preferences.subtitleDisplayMode == .both {
-                    Divider().overlay(.white.opacity(0.12))
-                }
-                if preferences.subtitleDisplayMode.showsTranslation {
-                    translationText
+            switch preferences.subtitleDisplayMode {
+            case .sourceOnly: sourceText
+            case .translationOnly: translationText
+            case .both:
+                GeometryReader { geometry in
+                    let microphone = state.microphoneMode ?? preferences.microphoneMode
+                    let source = OverlaySizing.trackHeight(
+                        lineCount: preferences.overlayLineCount, fontSize: preferences.sourceFontSize,
+                        microphoneEnabled: microphone.isEnabled
+                    )
+                    let translation = OverlaySizing.trackHeight(
+                        lineCount: preferences.overlayLineCount, fontSize: preferences.translationFontSize,
+                        previewFontSize: preferences.previewFontSize,
+                        microphoneEnabled: microphone.translates(.microphone)
+                    )
+                    let available = max(0, geometry.size.height - OverlaySizing.dividerHeight)
+                    VStack(spacing: 8) {
+                        sourceText.frame(height: available * source / (source + translation))
+                        Divider().overlay(.white.opacity(0.12))
+                        translationText
+                    }
                 }
             }
         case .source:
@@ -96,6 +108,7 @@ struct OverlayContentView: View {
             microphoneColor: color(preferences.microphoneColor),
             microphoneEnabled: (state.microphoneMode ?? preferences.microphoneMode).isEnabled,
             microphoneLabel: t("Microphone"),
+            liveAccessibilityLabel: t("Source transcript"),
             alignment: preferences.subtitleAlignment,
             showsPlaceholder: !state.isListening
         )
@@ -113,6 +126,7 @@ struct OverlayContentView: View {
             microphoneColor: color(preferences.microphoneColor),
             microphoneEnabled: (state.microphoneMode ?? preferences.microphoneMode) == .transcriptionAndTranslation,
             microphoneLabel: t("Microphone"),
+            liveAccessibilityLabel: t("Current translation preview"),
             alignment: preferences.subtitleAlignment,
             showsPlaceholder: !state.isListening
         )
@@ -152,12 +166,14 @@ private enum SubtitleTrack: Equatable {
     }
 }
 
+private struct SubtitleEntry: Identifiable, Equatable {
+    let id: UUID
+    let source: AudioSource
+    let text: String
+}
+
 private struct LatestSubtitleView: View {
-    private struct Entry: Identifiable {
-        let segment: TranscriptSegment
-        let text: String
-        var id: UUID { segment.id }
-    }
+    @State private var position = ScrollPosition(edge: .bottom)
 
     let segments: [TranscriptSegment]
     let track: SubtitleTrack
@@ -169,23 +185,17 @@ private struct LatestSubtitleView: View {
     let microphoneColor: Color
     let microphoneEnabled: Bool
     let microphoneLabel: String
+    let liveAccessibilityLabel: String
     let alignment: SubtitleAlignment
     let showsPlaceholder: Bool
 
-    private var liveAccessibilityLabel: String {
-        switch track {
-        case .source: "Current transcription"
-        case .translation: "Current translation preview"
-        }
-    }
-
     var body: some View {
-        let entries = segments.compactMap { segment in
-            track.text(from: segment).map { Entry(segment: segment, text: $0) }
+        let stableEntries = segments.compactMap { segment -> SubtitleEntry? in
+            guard segment.isFinal, let text = track.text(from: segment) else { return nil }
+            return SubtitleEntry(id: segment.id, source: segment.audioSource, text: text)
         }
-        let stableEntries = entries.filter(\.segment.isFinal)
-        let liveEntries = entries.filter { !$0.segment.isFinal }
-        VStack(alignment: alignment.horizontalAlignment, spacing: 5) {
+        let liveEntries = segments.filter { !$0.isFinal && track.text(from: $0) != nil }
+        VStack(alignment: alignment.horizontalAlignment, spacing: OverlaySizing.rowSpacing) {
             ScrollView(.vertical) {
                 if stableEntries.isEmpty {
                     if liveEntries.isEmpty, showsPlaceholder {
@@ -194,43 +204,78 @@ private struct LatestSubtitleView: View {
                             .frame(maxWidth: .infinity, alignment: alignment.frameAlignment)
                     }
                 } else {
-                    LazyVStack(alignment: alignment.horizontalAlignment, spacing: 5) {
-                        ForEach(stableEntries) { entry in
-                            subtitle(entry.text, source: entry.segment.audioSource)
-                                .foregroundStyle(entry.segment.audioSource == .microphone ? microphoneColor : foregroundColor)
-                                .accessibilityLabel(entry.segment.audioSource == .microphone ? "\(microphoneLabel): \(entry.text)" : entry.text)
-                                .opacity(entry.id == stableEntries.last?.id ? 1 : 0.72)
-                                .frame(maxWidth: .infinity, alignment: alignment.frameAlignment)
-                        }
-                    }
+                    SubtitleHistory(entries: stableEntries, foregroundColor: foregroundColor, microphoneColor: microphoneColor,
+                                    microphoneLabel: microphoneLabel, alignment: alignment)
+                        .equatable()
                 }
             }
             .font(font)
             .foregroundStyle(foregroundColor)
             .defaultScrollAnchor(.bottom)
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentSize.height - geometry.visibleRect.maxY <= 1
+            } action: { _, atBottom in
+                if atBottom || !position.isPositionedByUser {
+                    position.scrollTo(edge: .bottom)
+                }
+            }
             ForEach(AudioSource.allCases.filter { $0 == .systemAudio || microphoneEnabled }, id: \.self) { source in
-                let entry = liveEntries.last { $0.segment.audioSource == source }
-                subtitle(entry?.text ?? " ", source: source)
+                let text = liveEntries.last { $0.audioSource == source }.flatMap(track.text)
+                subtitle(text ?? " ", source: source)
                     .font(liveFont)
                     .foregroundStyle(source == .microphone ? microphoneColor : liveForegroundColor)
-                    .opacity(entry == nil ? 0 : 0.9)
+                    .opacity(text == nil ? 0 : 0.9)
                     .lineLimit(OverlaySizing.previewLineCount, reservesSpace: true)
                     .truncationMode(.head)
                     .frame(maxWidth: .infinity, alignment: alignment.frameAlignment)
-                    .accessibilityHidden(entry == nil)
-                    .accessibilityLabel("\(source == .microphone ? microphoneLabel : liveAccessibilityLabel): \(entry?.text ?? "")")
+                    .accessibilityHidden(text == nil)
+                    .accessibilityLabel("\(source == .microphone ? microphoneLabel : liveAccessibilityLabel): \(text ?? "")")
             }
         }
         .multilineTextAlignment(alignment.textAlignment)
         .lineSpacing(2)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    private func subtitle(_ text: String, source: AudioSource) -> Text {
-        source == .microphone
-            ? Text("\(Image(systemName: "mic.fill")) \(text)")
-            : Text(text)
+private struct SubtitleHistory: View, Equatable {
+    let entries: [SubtitleEntry]
+    let foregroundColor: Color
+    let microphoneColor: Color
+    let microphoneLabel: String
+    let alignment: SubtitleAlignment
+
+    var body: some View {
+        let rows = ForEach(entries) { entry in row(entry) }
+        if entries.count <= 64 {
+            VStack(alignment: alignment.horizontalAlignment, spacing: OverlaySizing.rowSpacing) {
+                rows
+            }
+        } else {
+            // Reset only the lazy height estimate when a variable-height row
+            // leaves the front. Preserve the surrounding scroll view.
+            LazyVStack(alignment: alignment.horizontalAlignment, spacing: OverlaySizing.rowSpacing) {
+                rows
+            }
+            .id(entries.first?.id)
+        }
     }
+
+    private func row(_ entry: SubtitleEntry) -> some View {
+        let microphone = entry.source == .microphone
+        return subtitle(entry.text, source: entry.source)
+            .foregroundStyle(microphone ? microphoneColor : foregroundColor)
+            .accessibilityLabel(microphone ? "\(microphoneLabel): \(entry.text)" : entry.text)
+            .opacity(entry.id == entries.last?.id ? 1 : 0.72)
+            .frame(maxWidth: .infinity, alignment: alignment.frameAlignment)
+    }
+}
+
+private func subtitle(_ text: String, source: AudioSource) -> Text {
+    source == .microphone
+        ? Text("\(Image(systemName: "mic.fill")) \(text)")
+        : Text(text)
 }
 
 private extension SubtitleAlignment {

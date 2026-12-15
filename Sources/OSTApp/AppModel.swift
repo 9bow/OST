@@ -47,7 +47,8 @@ final class AppModel: ObservableObject {
     private var activeTranscriptionProvider: (any TranscriptionProvider)?
     private var microphoneTranscriptionProvider: (any TranscriptionProvider)?
     private var mlxTranslationReady = false
-    private var memoryPressureTranslationFallbackActive = false
+    private enum TranslationFallback { case unavailable, loadFailed, memoryPressure }
+    private var translationFallback: TranslationFallback?
     private var activated = false
     private var cancellables: Set<AnyCancellable> = []
     private var activeSessionLogDirectory: URL?
@@ -79,7 +80,11 @@ final class AppModel: ObservableObject {
         preferences.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &cancellables)
-        overlayState.objectWillChange.sink { [weak self] _ in
+        // Subtitle windows already observe the history. Only forward menu changes.
+        overlayState.$statusText.removeDuplicates().dropFirst().sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+        overlayState.$detectedLanguage.removeDuplicates().dropFirst().sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &cancellables)
         modelDownloader.objectWillChange.sink { [weak self] _ in
@@ -145,7 +150,7 @@ final class AppModel: ObservableObject {
         if case .failed = captureState {
             try await transition(to: .idle)
         }
-        memoryPressureTranslationFallbackActive = false
+        translationFallback = nil
         await segmentStore.clear()
         overlayState.clear()
 
@@ -204,24 +209,22 @@ final class AppModel: ObservableObject {
         } catch {
             captureState = .stopping
         }
-        let finalizingTranscriptionTask = transcriptionTask
-        let finalizingMicrophoneTask = microphoneTranscriptionTask
-        await activeTranscriptionProvider?.stop()
-        await microphoneTranscriptionProvider?.stop()
-        await finalizingTranscriptionTask?.value
-        await finalizingMicrophoneTask?.value
+        await audioCapture.stop()
+        await microphoneCapture.stop()
+        await activeTranscriptionProvider?.finish()
+        await microphoneTranscriptionProvider?.finish()
+        await transcriptionTask?.value
+        await microphoneTranscriptionTask?.value
         transcriptionTask = nil
         microphoneTranscriptionTask = nil
         activeTranscriptionProvider = nil
         microphoneTranscriptionProvider = nil
         await finishTranslations()
-        await audioCapture.stop()
-        await microphoneCapture.stop()
         overlayState.microphoneMode = nil
         overlayCoordinator.applyPreferences()
         await stopSessionLogging()
         mlxTranslationReady = false
-        memoryPressureTranslationFallbackActive = false
+        translationFallback = nil
         overlayState.isListening = false
         do {
             try await transition(to: .idle)
@@ -330,12 +333,12 @@ final class AppModel: ObservableObject {
 
     func handleTranscript(_ event: TranscriptEvent) async {
         let session = sessionID
-        if case .segment = event {
+        switch event {
+        case .discardPreview:
             let segments = await segmentStore.merge(event, limit: .max)
             guard sessionID == session, !Task.isCancelled else { return }
             overlayState.segments = segments
-        }
-        switch event {
+            return
         case .unsupportedLanguage:
             overlayState.statusText = t("Unsupported language")
             return
@@ -346,8 +349,18 @@ final class AppModel: ObservableObject {
             overlayState.statusText = t("Processing delay")
             return
         case .segment(let segment):
-            overlayState.detectedLanguage = segment.language
-            overlayState.statusText = captureStatusText
+            let segments = await segmentStore.merge(event, limit: .max)
+            guard sessionID == session, !Task.isCancelled else { return }
+            guard segment.isFinal || segments.suffix(AudioSource.allCases.count).contains(where: {
+                !$0.isFinal && $0.id == segment.id
+            }) else { return }
+            overlayState.segments = segments
+            if overlayState.detectedLanguage != segment.language {
+                overlayState.detectedLanguage = segment.language
+            }
+            if overlayState.statusText != captureStatusText {
+                overlayState.statusText = captureStatusText
+            }
         }
         guard let segment = event.segment else { return }
         if segment.isFinal {
@@ -371,17 +384,18 @@ final class AppModel: ObservableObject {
             return
         }
 
+        let target = preferences.targetLanguage
         do {
-            let providers = try await translationProviders(source: segment.language)
-            guard sessionID == session, !Task.isCancelled else { return }
+            let providers = try await translationProviders(source: segment.language, target: target)
+            guard sessionID == session, !Task.isCancelled, target == preferences.targetLanguage else { return }
             await translationScheduler.submit(
                 event,
-                target: preferences.targetLanguage,
+                target: target,
                 primary: providers.primary,
                 fallback: providers.fallback
             )
         } catch let error as AppleTranslationProviderError {
-            guard sessionID == session, !Task.isCancelled else { return }
+            guard sessionID == session, !Task.isCancelled, target == preferences.targetLanguage else { return }
             if case .languagePackNotInstalled(let source, let target) = error {
                 overlayState.statusText = t("Preparing translation language pack")
                 translationPackCoordinator.request(source: source, target: target) { [weak self] in
@@ -397,10 +411,10 @@ final class AppModel: ObservableObject {
     }
 
     private func translationProviders(
-        source: SupportedLanguage
+        source: SupportedLanguage,
+        target: SupportedLanguage
     ) async throws -> (primary: any TranslationProvider, fallback: (any TranslationProvider)?) {
-        let target = preferences.targetLanguage
-        if preferences.translationProvider == .qwen3Translation, mlxTranslationReady {
+        if mlxTranslationReady {
             await qwenTranslation.setPromptTemplate(preferences.mlxTranslationPrompt)
             let primary = try await registry.translationProvider(
                 id: .qwen3Translation,
@@ -408,19 +422,7 @@ final class AppModel: ObservableObject {
                 target: target
             )
             try await primary.prepare(source: source, target: target)
-            let fallback: (any TranslationProvider)?
-            do {
-                let apple = try await registry.translationProvider(
-                    id: .appleTranslation,
-                    source: source,
-                    target: target
-                )
-                try await apple.prepare(source: source, target: target)
-                fallback = apple
-            } catch {
-                fallback = nil
-            }
-            return (primary, fallback)
+            return (primary, appleTranslation)
         }
 
         let primary = try await registry.translationProvider(
@@ -438,14 +440,14 @@ final class AppModel: ObservableObject {
         guard let descriptor = modelCatalog.models.first(where: {
             $0.id == preferences.selectedTranslationModelID && $0.task == .translation
         }), let directory = installedDirectory(for: descriptor) else {
-            overlayState.statusText = t("MLX translation model unavailable — using Apple Translation")
+            translationFallback = .unavailable
             return
         }
         do {
             try await qwenTranslation.loadModel(at: directory)
             mlxTranslationReady = true
         } catch {
-            overlayState.statusText = t("MLX translation model failed to load — using Apple Translation")
+            translationFallback = .loadFailed
         }
     }
 
@@ -499,9 +501,12 @@ final class AppModel: ObservableObject {
                     self.overlayState.segments = await self.segmentStore.applyTranslation(
                         segmentID: segmentID,
                         text: text,
+                        isFinal: isFinal,
                         limit: .max
                     )
-                    self.overlayState.statusText = self.captureStatusText
+                    if self.overlayState.statusText != self.captureStatusText {
+                        self.overlayState.statusText = self.captureStatusText
+                    }
                     if isFinal {
                         do {
                             try await self.sessionLogWriter.recordTranslation(id: segmentID, text: text)
@@ -570,11 +575,9 @@ final class AppModel: ObservableObject {
     private func finishTranslations() async {
         sessionID = UUID()
         translationPackCoordinator.cancel()
-        await translationScheduler.cancelAll()
-        await appleTranslation.cancelAll()
-        await qwenTranslation.cancelAll()
         await translationScheduler.finish()
         await translationUpdatesTask?.value
+        await appleTranslation.cancelAll()
         await qwenTranslation.unload()
         translationScheduler = TranslationScheduler()
         if activated { startTranslationUpdates() }
@@ -611,6 +614,9 @@ final class AppModel: ObservableObject {
         transcriptionTask = nil
         microphoneTranscriptionTask?.cancel()
         microphoneTranscriptionTask = nil
+        await translationScheduler.cancelAll()
+        await appleTranslation.cancelAll()
+        await qwenTranslation.cancelAll()
         await activeTranscriptionProvider?.stop()
         activeTranscriptionProvider = nil
         await microphoneTranscriptionProvider?.stop()
@@ -622,7 +628,7 @@ final class AppModel: ObservableObject {
         overlayCoordinator.applyPreferences()
         await stopSessionLogging()
         mlxTranslationReady = false
-        memoryPressureTranslationFallbackActive = false
+        translationFallback = nil
         overlayState.isListening = false
         overlayState.statusText = AppCopy.captureFailure(failure, language: preferences.appDisplayLanguage)
     }
@@ -645,7 +651,7 @@ final class AppModel: ObservableObject {
             await qwenTranslation.cancelAll()
             await qwenTranslation.unload()
             mlxTranslationReady = false
-            memoryPressureTranslationFallbackActive = true
+            translationFallback = .memoryPressure
             overlayState.statusText = captureStatusText
         }
     }
@@ -704,9 +710,12 @@ final class AppModel: ObservableObject {
     }
 
     private var captureStatusText: String {
-        memoryPressureTranslationFallbackActive
-            ? t("Memory pressure — using Apple Translation")
-            : t("Capturing")
+        switch translationFallback {
+        case .unavailable: t("MLX translation model unavailable — using Apple Translation")
+        case .loadFailed: t("MLX translation model failed to load — using Apple Translation")
+        case .memoryPressure: t("Memory pressure — using Apple Translation")
+        case nil: t("Capturing")
+        }
     }
 
     private static func captureFailure(from error: Error) -> CaptureFailure {
