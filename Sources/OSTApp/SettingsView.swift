@@ -267,7 +267,7 @@ struct SettingsView: View {
                         .foregroundStyle(.orange)
                 }
                 Spacer()
-                if model.modelDownloader.isInstalled(descriptor) {
+                if model.installedDirectory(for: descriptor) != nil {
                     VStack(alignment: .trailing, spacing: 6) {
                         Button(t("Show in Finder")) { model.revealModel(descriptor) }
                         Button(t("Delete Downloaded Model"), role: .destructive) {
@@ -306,12 +306,12 @@ struct SettingsView: View {
                     value: Double(status.completedBytes),
                     total: Double(max(status.totalBytes, 1))
                 )
-                Text(status.phase.rawValue)
+                Text(downloadPhaseName(status.phase))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
             if let error = model.modelDownloader.errorByModelID[descriptor.id] {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text(t(error)).font(.caption).foregroundStyle(.red)
             }
         }
         .padding(.vertical, 4)
@@ -585,13 +585,26 @@ struct SettingsView: View {
         )
     }
 
+    private func downloadPhaseName(_ phase: ModelDownloadStatus.Phase) -> String {
+        switch phase {
+        case .queued: t("Queued")
+        case .checkingDisk: t("Checking disk space")
+        case .downloading: t("Downloading")
+        case .verifying: t("Verifying files")
+        case .installing: t("Installing")
+        case .completed: t("Installed")
+        case .cancelled: t("Download cancelled")
+        case .failed: t("Download failed")
+        }
+    }
+
     private func installConfirmationMessage(for descriptor: ModelDescriptor) -> String {
         let freeSpace = modelDiskFreeBytes.map(bytes) ?? t("Checked when the signed app runs")
         return """
         \(descriptor.id)
-        라이선스: \(descriptor.license.name)
-        다운로드: \(bytes(descriptor.downloadBytes))
-        현재 디스크 여유: \(freeSpace)
+        \(t("License")): \(descriptor.license.name)
+        \(t("Download size")): \(bytes(descriptor.downloadBytes))
+        \(t("Available disk space")): \(freeSpace)
         """
     }
 

@@ -1,12 +1,8 @@
 import Foundation
 import OSTCore
 
-public final class ModelDownloaderService: NSObject, ModelDownloaderXPCProtocol, @unchecked Sendable {
+public final class ModelDownloaderService: NSObject, ModelDownloaderXPCProtocol, Sendable {
     private let installer: ModelInstaller
-
-    private struct XPCReply<Value>: @unchecked Sendable {
-        let value: Value
-    }
 
     public init(catalog: ModelCatalog, containerURL: URL) {
         installer = ModelInstaller(catalog: catalog, containerURL: containerURL)
@@ -17,12 +13,11 @@ public final class ModelDownloaderService: NSObject, ModelDownloaderXPCProtocol,
         _ modelID: NSString,
         revision: NSString,
         allowedFiles: [NSString],
-        withReply reply: @escaping (NSUUID?, NSError?) -> Void
+        withReply reply: @escaping @Sendable (NSUUID?, NSError?) -> Void
     ) {
         let modelID = modelID as String
         let revision = revision as String
         let allowedFiles = allowedFiles.map { $0 as String }
-        let reply = XPCReply(value: reply)
         Task {
             do {
                 let requestID = try await installer.install(
@@ -30,9 +25,9 @@ public final class ModelDownloaderService: NSObject, ModelDownloaderXPCProtocol,
                     revision: revision,
                     allowedFiles: allowedFiles
                 )
-                reply.value(requestID as NSUUID, nil)
+                reply(requestID as NSUUID, nil)
             } catch {
-                reply.value(nil, Self.publicError(error))
+                reply(nil, Self.publicError(error))
             }
         }
     }
@@ -41,12 +36,11 @@ public final class ModelDownloaderService: NSObject, ModelDownloaderXPCProtocol,
         _ modelID: NSString,
         revision: NSString,
         allowedFiles: [NSString],
-        withReply reply: @escaping (NSUUID?, NSError?) -> Void
+        withReply reply: @escaping @Sendable (NSUUID?, NSError?) -> Void
     ) {
         let modelID = modelID as String
         let revision = revision as String
         let allowedFiles = allowedFiles.map { $0 as String }
-        let reply = XPCReply(value: reply)
         Task {
             do {
                 let requestID = try await installer.resume(
@@ -54,41 +48,39 @@ public final class ModelDownloaderService: NSObject, ModelDownloaderXPCProtocol,
                     revision: revision,
                     allowedFiles: allowedFiles
                 )
-                reply.value(requestID as NSUUID, nil)
+                reply(requestID as NSUUID, nil)
             } catch {
-                reply.value(nil, Self.publicError(error))
+                reply(nil, Self.publicError(error))
             }
         }
     }
 
     public func cancelInstall(
         _ requestID: NSUUID,
-        withReply reply: @escaping (NSError?) -> Void
+        withReply reply: @escaping @Sendable (NSError?) -> Void
     ) {
         let requestID = requestID as UUID
-        let reply = XPCReply(value: reply)
         Task {
             do {
                 try await installer.cancel(requestID: requestID)
-                reply.value(nil)
+                reply(nil)
             } catch {
-                reply.value(Self.publicError(error))
+                reply(Self.publicError(error))
             }
         }
     }
 
     public func installationStatus(
         _ requestID: NSUUID,
-        withReply reply: @escaping (NSData?, NSError?) -> Void
+        withReply reply: @escaping @Sendable (NSData?, NSError?) -> Void
     ) {
         let requestID = requestID as UUID
-        let reply = XPCReply(value: reply)
         Task {
             do {
                 let status = try await installer.status(requestID: requestID)
-                reply.value(try status.encoded(), nil)
+                reply(try status.encoded(), nil)
             } catch {
-                reply.value(nil, Self.publicError(error))
+                reply(nil, Self.publicError(error))
             }
         }
     }
@@ -96,20 +88,19 @@ public final class ModelDownloaderService: NSObject, ModelDownloaderXPCProtocol,
     public func deleteModel(
         _ modelID: NSString,
         revision: NSString,
-        withReply reply: @escaping (NSError?) -> Void
+        withReply reply: @escaping @Sendable (NSError?) -> Void
     ) {
         let modelID = modelID as String
         let revision = revision as String
-        let reply = XPCReply(value: reply)
         Task {
             do {
                 try await installer.delete(
                     modelID: modelID,
                     revision: revision
                 )
-                reply.value(nil)
+                reply(nil)
             } catch {
-                reply.value(Self.publicError(error))
+                reply(Self.publicError(error))
             }
         }
     }

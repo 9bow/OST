@@ -103,11 +103,10 @@ public actor ModelInstaller {
         let directory = ModelStoreLayout.modelDirectory(for: descriptor, in: containerURL)
         guard deleting.insert(directory).inserted else { throw ModelInstallerError.deletionInProgress }
         defer { deleting.remove(directory) }
-        let matchingTasks = statuses.compactMap { requestID, status -> Task<Void, Never>? in
-            guard status.modelID == descriptor.id,
-                  status.revision == descriptor.revision else { return nil }
-            return tasks[requestID]
-        }
+        let matchingIDs = statuses.values.filter {
+            $0.modelID == descriptor.id && $0.revision == descriptor.revision
+        }.map(\.requestID)
+        let matchingTasks = matchingIDs.compactMap { tasks[$0] }
         for task in matchingTasks { task.cancel() }
         for task in matchingTasks { await task.value }
 
@@ -120,19 +119,41 @@ public actor ModelInstaller {
         if fileManager.fileExists(atPath: directory.path) {
             try fileManager.removeItem(at: directory)
         }
+        for id in matchingIDs where statuses[id]?.phase == .completed {
+            statuses[id] = nil
+        }
     }
 
     private func performInstall(descriptor: ModelDescriptor, requestID: UUID) async throws {
         try Task.checkCancellation()
         setPhase(.checkingDisk, requestID: requestID)
         let destination = ModelStoreLayout.modelDirectory(for: descriptor, in: containerURL)
-        if isVerifiedInstallation(descriptor, at: destination) {
+        if ModelStoreLayout.installedDirectory(for: descriptor, in: containerURL) != nil,
+           descriptor.files.allSatisfy({ file in
+               (try? FileHashVerifier.verify(destination.appending(path: file.path), descriptor: file)) != nil
+           }) {
             setProgress(descriptor.downloadBytes, requestID: requestID)
             setPhase(.completed, requestID: requestID)
             return
         }
+        let staging = ModelStoreLayout.stagingRoot(in: containerURL)
+            .appending(path: ModelStoreLayout.safeComponent(descriptor.id), directoryHint: .isDirectory)
+            .appending(path: descriptor.revision, directoryHint: .isDirectory)
+        var completed: Int64 = 0
+        var remainingFiles: [ModelFileDescriptor] = []
+        for file in descriptor.files {
+            try Task.checkCancellation()
+            let url = staging.appending(path: file.path)
+            if fileManager.fileExists(atPath: url.path),
+               (try? FileHashVerifier.verify(url, descriptor: file)) != nil {
+                completed += file.bytes
+            } else {
+                remainingFiles.append(file)
+            }
+        }
+        setProgress(completed, requestID: requestID)
         let safetyMargin: Int64 = 268_435_456
-        let (required, overflow) = descriptor.downloadBytes.addingReportingOverflow(safetyMargin)
+        let (required, overflow) = (descriptor.downloadBytes - completed).addingReportingOverflow(safetyMargin)
         let available = try diskCapacityChecker.availableCapacity(at: containerURL)
         guard !overflow, available >= required else {
             throw ModelInstallerError.insufficientDiskSpace(
@@ -141,23 +162,13 @@ public actor ModelInstaller {
             )
         }
 
-        let staging = ModelStoreLayout.stagingRoot(in: containerURL)
-            .appending(path: ModelStoreLayout.safeComponent(descriptor.id), directoryHint: .isDirectory)
-            .appending(path: descriptor.revision, directoryHint: .isDirectory)
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
         let resumeRoot = staging.appending(path: ".resume", directoryHint: .isDirectory)
         try fileManager.createDirectory(at: resumeRoot, withIntermediateDirectories: true)
 
-        var completed: Int64 = 0
-        for file in descriptor.files {
+        for file in remainingFiles {
             try Task.checkCancellation()
             let destination = staging.appending(path: file.path)
-            if fileManager.fileExists(atPath: destination.path),
-               (try? FileHashVerifier.verify(destination, descriptor: file)) != nil {
-                completed += file.bytes
-                setProgress(completed, requestID: requestID)
-                continue
-            }
 
             setPhase(.downloading, requestID: requestID)
             guard let url = URL(
@@ -227,22 +238,6 @@ public actor ModelInstaller {
         }
         setProgress(descriptor.downloadBytes, requestID: requestID)
         setPhase(.completed, requestID: requestID)
-    }
-
-    private func isVerifiedInstallation(_ descriptor: ModelDescriptor, at directory: URL) -> Bool {
-        let metadataURL = directory.appending(path: "install-metadata.json")
-        guard let data = try? Data(contentsOf: metadataURL),
-              let metadata = try? JSONDecoder().decode(ModelInstallMetadata.self, from: data),
-              metadata.id == descriptor.id,
-              metadata.revision == descriptor.revision,
-              metadata.verifiedFiles == descriptor.files,
-              metadata.acceptedLicenseSPDXID == descriptor.license.spdxID else {
-            return false
-        }
-        return descriptor.files.allSatisfy { file in
-            let url = directory.appending(path: file.path)
-            return (try? FileHashVerifier.verify(url, descriptor: file)) != nil
-        }
     }
 
     private func validatedDescriptor(

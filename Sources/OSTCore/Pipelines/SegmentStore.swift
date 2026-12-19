@@ -23,10 +23,7 @@ public actor SegmentStore {
             }
             if let index = finalized.lastIndex(where: { $0.id == segment.id }) {
                 finalized[index] = preservingTranslation(from: finalized[index], in: segment)
-            } else if let lastIndex = finalized.indices.last,
-                      finalized[lastIndex].audioSource == source,
-                      normalized(finalized[lastIndex].sourceText) == normalized(segment.sourceText),
-                      overlaps(finalized[lastIndex], segment) {
+            } else if let lastIndex = duplicateIndex(for: segment) {
                 finalized[lastIndex] = preservingTranslation(from: finalized[lastIndex], in: segment)
             } else {
                 if finalized.count == Self.historyLimit { finalized.removeFirst() }
@@ -36,10 +33,7 @@ public actor SegmentStore {
             if finalized.contains(where: { $0.id == segment.id }) {
                 return visibleSegments(limit: limit)
             }
-            if let latestFinal = finalized.last,
-               latestFinal.audioSource == source,
-               normalized(latestFinal.sourceText) == normalized(segment.sourceText),
-               overlaps(latestFinal, segment) {
+            if duplicateIndex(for: segment) != nil {
                 return visibleSegments(limit: limit)
             }
             if let current = volatile[source],
@@ -100,10 +94,16 @@ public actor SegmentStore {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    private func overlaps(_ first: TranscriptSegment, _ second: TranscriptSegment) -> Bool {
-        let firstEnd = first.endTime ?? first.startTime
-        let secondEnd = second.endTime ?? second.startTime
-        return first.startTime <= secondEnd && second.startTime <= firstEnd
+    private func duplicateIndex(for segment: TranscriptSegment) -> Int? {
+        guard let index = finalized.lastIndex(where: { $0.audioSource == segment.audioSource }) else { return nil }
+        let previous = finalized[index]
+        // Consecutive sentences can share a boundary without sharing any audio.
+        let overlaps = previous.startTime == segment.startTime
+            || previous.startTime < (segment.endTime ?? segment.startTime)
+                && segment.startTime < (previous.endTime ?? previous.startTime)
+        guard overlaps, previous.language == segment.language,
+              normalized(previous.sourceText) == normalized(segment.sourceText) else { return nil }
+        return index
     }
 }
 

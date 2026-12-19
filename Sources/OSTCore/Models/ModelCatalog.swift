@@ -231,6 +231,23 @@ public enum ModelStoreLayout {
             .appending(path: "install-metadata.json")
     }
 
+    // Check the manifest and file sizes here. Only the installer hashes model weights.
+    public static func installedDirectory(for descriptor: ModelDescriptor, in containerURL: URL) -> URL? {
+        let directory = modelDirectory(for: descriptor, in: containerURL)
+        guard let data = try? Data(contentsOf: metadataURL(for: descriptor, in: containerURL)),
+              let metadata = try? JSONDecoder().decode(ModelInstallMetadata.self, from: data),
+              metadata.id == descriptor.id, metadata.revision == descriptor.revision,
+              metadata.verifiedFiles == descriptor.files,
+              metadata.acceptedLicenseSPDXID == descriptor.license.spdxID else { return nil }
+        for file in descriptor.files {
+            let url = directory.appending(path: file.path)
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true, let size = values.fileSize,
+                  Int64(size) == file.bytes else { return nil }
+        }
+        return directory
+    }
+
     public static func safeComponent(_ value: String) -> String {
         value.replacingOccurrences(of: "/", with: "--")
     }

@@ -6,30 +6,30 @@ public protocol ModelDownloaderXPCProtocol {
         _ modelID: NSString,
         revision: NSString,
         allowedFiles: [NSString],
-        withReply reply: @escaping (NSUUID?, NSError?) -> Void
+        withReply reply: @escaping @Sendable (NSUUID?, NSError?) -> Void
     )
 
     func resumeModel(
         _ modelID: NSString,
         revision: NSString,
         allowedFiles: [NSString],
-        withReply reply: @escaping (NSUUID?, NSError?) -> Void
+        withReply reply: @escaping @Sendable (NSUUID?, NSError?) -> Void
     )
 
     func cancelInstall(
         _ requestID: NSUUID,
-        withReply reply: @escaping (NSError?) -> Void
+        withReply reply: @escaping @Sendable (NSError?) -> Void
     )
 
     func installationStatus(
         _ requestID: NSUUID,
-        withReply reply: @escaping (NSData?, NSError?) -> Void
+        withReply reply: @escaping @Sendable (NSData?, NSError?) -> Void
     )
 
     func deleteModel(
         _ modelID: NSString,
         revision: NSString,
-        withReply reply: @escaping (NSError?) -> Void
+        withReply reply: @escaping @Sendable (NSError?) -> Void
     )
 }
 

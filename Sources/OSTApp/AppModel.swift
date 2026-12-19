@@ -374,7 +374,11 @@ final class AppModel: ObservableObject {
         }
         guard sessionID == session, !Task.isCancelled else { return }
         guard (overlayState.microphoneMode ?? .off).translates(segment.audioSource) else { return }
+        await translate(segment, session: session)
+    }
 
+    private func translate(_ segment: TranscriptSegment, session: UUID) async {
+        let event = TranscriptEvent.segment(segment)
         if segment.language == preferences.targetLanguage {
             await translationScheduler.submit(
                 event,
@@ -398,15 +402,27 @@ final class AppModel: ObservableObject {
             guard sessionID == session, !Task.isCancelled, target == preferences.targetLanguage else { return }
             if case .languagePackNotInstalled(let source, let target) = error {
                 overlayState.statusText = t("Preparing translation language pack")
-                translationPackCoordinator.request(source: source, target: target) { [weak self] in
-                    guard self?.sessionID == session else { return }
-                    await self?.handleTranscript(event)
+                translationPackCoordinator.request(source: source, target: target, segmentID: segment.id) { [weak self] ids in
+                    guard let self, self.sessionID == session else { return }
+                    await self.retryTranslations(ids, source: source, target: target)
                 }
+                translationPackCoordinator.retainPendingSegments(in: overlayState.segments)
             } else {
                 overlayState.statusText = t("Unsupported translation language pair")
             }
         } catch {
             overlayState.statusText = t("Translation provider setup failed")
+        }
+    }
+
+    func retryTranslations(_ ids: Set<UUID>, source: SupportedLanguage, target: SupportedLanguage) async {
+        let session = sessionID
+        // Resolve IDs against current text so a corrected or discarded preview is never replayed.
+        for id in overlayState.segments.map(\.id) where ids.contains(id) {
+            guard sessionID == session, preferences.targetLanguage == target, !Task.isCancelled else { return }
+            guard let segment = overlayState.segments.first(where: { $0.id == id }),
+                  segment.language == source else { continue }
+            await translate(segment, session: session)
         }
     }
 
@@ -477,18 +493,9 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private func installedDirectory(for descriptor: ModelDescriptor) -> URL? {
+    func installedDirectory(for descriptor: ModelDescriptor) -> URL? {
         guard let container = ModelStoreLayout.containerURL() else { return nil }
-        let directory = ModelStoreLayout.modelDirectory(for: descriptor, in: container)
-        let metadataURL = ModelStoreLayout.metadataURL(for: descriptor, in: container)
-        guard FileManager.default.fileExists(atPath: directory.path),
-              let data = try? Data(contentsOf: metadataURL),
-              let metadata = try? JSONDecoder().decode(ModelInstallMetadata.self, from: data),
-              metadata.id == descriptor.id,
-              metadata.revision == descriptor.revision else {
-            return nil
-        }
-        return directory
+        return ModelStoreLayout.installedDirectory(for: descriptor, in: container)
     }
 
     private func startTranslationUpdates() {

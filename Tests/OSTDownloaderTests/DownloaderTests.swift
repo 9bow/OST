@@ -206,6 +206,43 @@ private func waitForTerminalStatus(
     #expect(FileManager.default.fileExists(atPath: installed.appending(path: "install-metadata.json").path))
 }
 
+@Test func missingOrTruncatedModelFilesRequireReinstallation() async throws {
+    let data = Data("verified fixture".utf8)
+    let (catalog, descriptor) = try fixtureCatalog(data: data)
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let installer = ModelInstaller(catalog: catalog, containerURL: root, downloader: FixtureDownloader(data: data))
+    let files = descriptor.files.map(\.path)
+    let first = try await installer.install(modelID: descriptor.id, revision: descriptor.revision, allowedFiles: files)
+    _ = try await waitForTerminalStatus(installer: installer, requestID: first)
+    let installed = try #require(ModelStoreLayout.installedDirectory(for: descriptor, in: root))
+    let file = installed.appending(path: "fixture.bin")
+    try Data("short".utf8).write(to: file)
+    #expect(ModelStoreLayout.installedDirectory(for: descriptor, in: root) == nil)
+    try FileManager.default.removeItem(at: file)
+    #expect(ModelStoreLayout.installedDirectory(for: descriptor, in: root) == nil)
+    let retry = try await installer.install(modelID: descriptor.id, revision: descriptor.revision, allowedFiles: files)
+    let status = try await waitForTerminalStatus(installer: installer, requestID: retry)
+    #expect(status.phase == .completed)
+    #expect(ModelStoreLayout.installedDirectory(for: descriptor, in: root) == installed)
+    #expect(try Data(contentsOf: file) == data)
+}
+
+@Test func deletedModelNoLongerReportsACompletedInstallation() async throws {
+    let data = Data("model".utf8)
+    let (catalog, descriptor) = try fixtureCatalog(data: data)
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let installer = ModelInstaller(catalog: catalog, containerURL: root, downloader: FixtureDownloader(data: data))
+    let id = try await installer.install(
+        modelID: descriptor.id, revision: descriptor.revision, allowedFiles: descriptor.files.map(\.path)
+    )
+    let status = try await waitForTerminalStatus(installer: installer, requestID: id)
+    try #require(status.phase == .completed)
+    try await installer.delete(modelID: descriptor.id, revision: descriptor.revision)
+    await #expect(throws: ModelInstallerError.self) { try await installer.status(requestID: id) }
+}
+
 @Test func installerRejectsCorruptDownload() async throws {
     let expected = Data("expected".utf8)
     let (catalog, descriptor) = try fixtureCatalog(data: expected)
@@ -245,6 +282,29 @@ private func waitForTerminalStatus(
     #expect(status.phase == .failed)
     let staging = ModelStoreLayout.stagingRoot(in: root)
     #expect(!FileManager.default.fileExists(atPath: staging.path))
+}
+
+@Test(arguments: [true, false])
+func resumeOnlyRequiresSpaceForUnverifiedFiles(valid: Bool) async throws {
+    let data = Data("verified fixture".utf8)
+    let (catalog, descriptor) = try fixtureCatalog(data: data)
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let staging = ModelStoreLayout.stagingRoot(in: root)
+        .appending(path: ModelStoreLayout.safeComponent(descriptor.id))
+        .appending(path: descriptor.revision)
+    try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+    try (valid ? data : Data(repeating: 0, count: data.count)).write(to: staging.appending(path: "fixture.bin"))
+    let installer = ModelInstaller(
+        catalog: catalog, containerURL: root, downloader: FixtureDownloader(data: Data()),
+        diskCapacityChecker: FixedDiskCapacityChecker(bytes: 268_435_456)
+    )
+    let id = try await installer.resume(
+        modelID: descriptor.id, revision: descriptor.revision, allowedFiles: descriptor.files.map(\.path)
+    )
+    let status = try await waitForTerminalStatus(installer: installer, requestID: id)
+    #expect(status.phase == (valid ? .completed : .failed))
+    #expect(status.completedBytes == (valid ? descriptor.downloadBytes : 0))
 }
 
 @Test func installerReplacesCorruptExistingRevision() async throws {

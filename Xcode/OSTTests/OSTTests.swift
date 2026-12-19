@@ -552,7 +552,7 @@ final class OSTTests: XCTestCase {
             includingPropertiesForKeys: nil
         )
         let pattern = try NSRegularExpression(
-            pattern: #"\b(?:t|text)\("((?:\\.|[^"\\])*)""#
+            pattern: #"\b(?:(?:t|text)\(|errorByModelID\[[^\]]+\]\s*=\s*)"((?:\\.|[^"\\])*)""#
         )
         var keys: Set<String> = []
 
@@ -604,13 +604,67 @@ final class OSTTests: XCTestCase {
     }
 
     @MainActor
-    func testRepeatedTranslationPackRequestsKeepTheActiveConfiguration() {
+    func testRepeatedTranslationPackRequestsKeepTheActiveConfiguration() async {
         let coordinator = TranslationPackCoordinator()
-        coordinator.request(source: .english, target: .korean) {}
+        let system = UUID()
+        let microphone = UUID()
+        var delivered: Set<UUID> = []
+        coordinator.request(source: .english, target: .korean, segmentID: system) { delivered = $0 }
         let first = coordinator.configuration
 
-        coordinator.request(source: .english, target: .korean) {}
+        coordinator.request(source: .english, target: .korean, segmentID: microphone) { delivered = $0 }
+        coordinator.request(source: .english, target: .korean, segmentID: system) { delivered = $0 }
 
         XCTAssertEqual(coordinator.configuration, first)
+        await coordinator.prepare {}
+        XCTAssertEqual(delivered, [system, microphone])
+        XCTAssertNil(coordinator.configuration)
+    }
+
+    @MainActor
+    func testChangingTranslationPackDuringPreparationDiscardsOldRequests() async {
+        let coordinator = TranslationPackCoordinator()
+        let replacement = UUID()
+        var delivered: Set<UUID> = []
+        coordinator.request(source: .english, target: .korean, segmentID: UUID()) { _ in XCTFail() }
+        await coordinator.prepare {
+            coordinator.request(source: .english, target: .japanese, segmentID: replacement) { delivered = $0 }
+        }
+        XCTAssertTrue(delivered.isEmpty)
+        await coordinator.prepare {}
+        XCTAssertEqual(delivered, [replacement])
+    }
+
+    @MainActor
+    func testCancelledTranslationPackDoesNotReplayPendingSegments() async {
+        let coordinator = TranslationPackCoordinator()
+        coordinator.request(source: .english, target: .korean, segmentID: UUID()) { _ in XCTFail() }
+        await coordinator.prepare { coordinator.cancel() }
+        XCTAssertNil(coordinator.configuration)
+    }
+
+    @MainActor
+    func testTranslationRetryUsesCurrentTextAndSkipsRetractedPreviews() async throws {
+        let suite = "OSTTests.translation-retry.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = PreferencesStore(userDefaults: defaults)
+        preferences.targetLanguage = .english
+        let scheduler = TranslationScheduler()
+        let model = AppModel(preferences: preferences, translationScheduler: scheduler)
+        let current = TranscriptSegment(
+            startTime: .zero, language: .english, sourceText: "Corrected.", isFinal: true
+        )
+        let retracted = UUID()
+        model.overlayState.segments = [current]
+        await model.retryTranslations([current.id], source: .english, target: .korean)
+        await model.retryTranslations([current.id, retracted], source: .english, target: .english)
+        await scheduler.finish()
+        var results = [TranslationUpdate]()
+        for await result in scheduler.updates { results.append(result) }
+        XCTAssertEqual(results, [
+            .translated(segmentID: current.id, text: current.sourceText, isFinal: true, provider: nil)
+        ])
+        XCTAssertEqual(model.overlayState.segments, [current])
     }
 }

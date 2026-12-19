@@ -193,6 +193,39 @@ private actor TestTranslationProvider: TranslationProvider {
     #expect(visible.map(\.id) == [first.id, repeatedLater.id])
 }
 
+@Test func repeatedSpeechAtAnExactSentenceBoundaryIsPreserved() async {
+    let store = SegmentStore()
+    let first = TranscriptSegment(
+        startTime: .zero, endTime: .seconds(1), language: .english, sourceText: "Yes.", isFinal: true
+    )
+    var next = TranscriptSegment(
+        startTime: .seconds(1), endTime: .seconds(2), language: .english, sourceText: "Yes.", isFinal: false
+    )
+    await store.merge(.segment(first))
+    #expect(await store.merge(.segment(next)) == [first, next])
+    next.isFinal = true
+    #expect(await store.merge(.segment(next)) == [first, next])
+}
+
+@Test func interleavedMicrophoneSpeechDoesNotDefeatSystemDeduplication() async {
+    let store = SegmentStore()
+    let first = TranscriptSegment(
+        startTime: .zero, endTime: .seconds(2), language: .english, sourceText: "Yes.", isFinal: true
+    )
+    let microphone = TranscriptSegment(
+        startTime: .zero, endTime: .seconds(2), language: .english, sourceText: "Yes.",
+        isFinal: true, audioSource: .microphone
+    )
+    var duplicate = TranscriptSegment(
+        startTime: .seconds(1), endTime: .seconds(2), language: .english, sourceText: "Yes.", isFinal: false
+    )
+    await store.merge(.segment(first))
+    await store.merge(.segment(microphone))
+    #expect(await store.merge(.segment(duplicate)) == [first, microphone])
+    duplicate.isFinal = true
+    #expect(await store.merge(.segment(duplicate)) == [duplicate, microphone])
+}
+
 @Test func volatileCopyOfTheLatestFinalIsSuppressed() async {
     let store = SegmentStore()
     let final = TranscriptSegment(
