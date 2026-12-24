@@ -41,7 +41,6 @@ public actor AppleSpeechProvider: TranscriptionProvider {
     private var analysisStartTask: Task<Void, Never>?
     private var resultTask: Task<Void, Never>?
     private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
-    private var resultIdentity = AppleSpeechResultIdentityTracker()
     private var sentenceSegmenter = ProgressiveSentenceSegmenter()
     private var endpointSilenceSeconds = 0.8
 
@@ -132,7 +131,6 @@ public actor AppleSpeechProvider: TranscriptionProvider {
         analyzerFormat = compatible
         sourceFormat = source
         inputConverter = source == compatible ? nil : AVAudioConverter(from: source, to: compatible)
-        resultIdentity.reset()
         sentenceSegmenter.reset()
         try await analyzer?.prepareToAnalyze(in: compatible)
     }
@@ -183,14 +181,13 @@ public actor AppleSpeechProvider: TranscriptionProvider {
         }
         let resultTask = Task { [weak self] in
             do {
+                var resultIdentity = AppleSpeechResultIdentityTracker()
                 for try await result in transcriber.results {
                     guard !Task.isCancelled else { break }
-                    let key = Int64((CMTimeGetSeconds(result.range.start) * 1_000).rounded())
-                    let segmentID = await self?.segmentID(for: key, final: result.isFinal) ?? UUID()
                     let start = Duration.seconds(CMTimeGetSeconds(result.range.start))
                     let end = Duration.seconds(CMTimeGetSeconds(result.range.end))
                     let rawSegment = TranscriptSegment(
-                        id: segmentID,
+                        id: resultIdentity.segmentID(for: start..<end, final: result.isFinal),
                         startTime: start,
                         endTime: end,
                         language: language,
@@ -252,7 +249,6 @@ public actor AppleSpeechProvider: TranscriptionProvider {
         inputConverter = nil
         analyzerFormat = nil
         sourceFormat = nil
-        resultIdentity.reset()
         sentenceSegmenter.reset()
         await releaseReservedLocale()
     }
@@ -316,10 +312,6 @@ public actor AppleSpeechProvider: TranscriptionProvider {
             return AppleSpeechProviderError.audioReadFailed
         }
         return error
-    }
-
-    private func segmentID(for key: Int64, final: Bool) -> UUID {
-        resultIdentity.segmentID(forStartMilliseconds: key, final: final)
     }
 
     private func configuredEndpointSilenceSeconds() -> Double {

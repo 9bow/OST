@@ -1,37 +1,26 @@
 import Foundation
 
 struct AppleSpeechResultIdentityTracker {
-    private var idsByStartMilliseconds: [Int64: UUID] = [:]
-    private let correctionToleranceMilliseconds: Int64
+    private var active: (range: Range<Duration>, id: UUID)?
 
-    init(correctionToleranceMilliseconds: Int64 = 250) {
-        self.correctionToleranceMilliseconds = max(0, correctionToleranceMilliseconds)
-    }
-
-    mutating func segmentID(forStartMilliseconds start: Int64, final: Bool) -> UUID {
-        let matchedStart = idsByStartMilliseconds.keys
-            .filter { abs($0 - start) <= correctionToleranceMilliseconds }
-            .min { abs($0 - start) < abs($1 - start) }
-        let id = matchedStart.flatMap { idsByStartMilliseconds[$0] } ?? UUID()
-
-        if final {
-            if let matchedStart {
-                idsByStartMilliseconds[matchedStart] = nil
-            }
+    mutating func segmentID(for range: Range<Duration>, final: Bool) -> UUID {
+        // SpeechTranscriber delivers phrases in order and can revise the current one.
+        let id: UUID
+        if let active, isCorrection(of: active.range, with: range) {
+            id = active.id
         } else {
-            if let matchedStart, matchedStart != start {
-                idsByStartMilliseconds[matchedStart] = nil
-            }
-            if idsByStartMilliseconds.count >= 32, idsByStartMilliseconds[start] == nil,
-               let oldest = idsByStartMilliseconds.keys.min() {
-                idsByStartMilliseconds[oldest] = nil
-            }
-            idsByStartMilliseconds[start] = id
+            id = UUID()
         }
+        active = final ? nil : (range, id)
         return id
     }
 
-    mutating func reset() {
-        idsByStartMilliseconds.removeAll(keepingCapacity: false)
+    private func isCorrection(of previous: Range<Duration>, with current: Range<Duration>) -> Bool {
+        if previous.lowerBound == current.lowerBound { return true }
+        // A small overlap at a phrase boundary must not erase the previous preview.
+        // Compare against the shorter range because a partial result can grow.
+        let overlap = min(previous.upperBound, current.upperBound) - max(previous.lowerBound, current.lowerBound)
+        let shorter = min(previous.upperBound - previous.lowerBound, current.upperBound - current.lowerBound)
+        return overlap > .zero && overlap >= shorter / 2
     }
 }

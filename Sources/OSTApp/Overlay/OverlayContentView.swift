@@ -174,6 +174,7 @@ private struct SubtitleEntry: Identifiable, Equatable {
 
 private struct LatestSubtitleView: View {
     @State private var position = ScrollPosition(edge: .bottom)
+    @State private var followsLatest = true
 
     let segments: [TranscriptSegment]
     let track: SubtitleTrack
@@ -213,10 +214,15 @@ private struct LatestSubtitleView: View {
             .foregroundStyle(foregroundColor)
             .defaultScrollAnchor(.bottom)
             .scrollPosition($position)
+            .onChange(of: stableEntries) {
+                // Earlier corrections and out-of-order translations can also change the height.
+                if followsLatest { position.scrollTo(edge: .bottom) }
+            }
             .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentSize.height - geometry.visibleRect.maxY <= 1
+                geometry.contentSize.height - geometry.visibleRect.maxY <= OverlaySizing.rowSpacing
             } action: { _, atBottom in
-                if atBottom || !position.isPositionedByUser {
+                followsLatest = atBottom || !position.isPositionedByUser
+                if followsLatest {
                     position.scrollTo(edge: .bottom)
                 }
             }
@@ -247,18 +253,10 @@ private struct SubtitleHistory: View, Equatable {
     let alignment: SubtitleAlignment
 
     var body: some View {
-        let rows = ForEach(entries) { entry in row(entry) }
-        if entries.count <= 64 {
-            VStack(alignment: alignment.horizontalAlignment, spacing: OverlaySizing.rowSpacing) {
-                rows
-            }
-        } else {
-            // Reset only the lazy height estimate when a variable-height row
-            // leaves the front. Preserve the surrounding scroll view.
-            LazyVStack(alignment: alignment.horizontalAlignment, spacing: OverlaySizing.rowSpacing) {
-                rows
-            }
-            .id(entries.first?.id)
+        // History is bounded. Measure wrapped rows so evicting the first one
+        // cannot move the estimated bottom past the last visible subtitle.
+        VStack(alignment: alignment.horizontalAlignment, spacing: OverlaySizing.rowSpacing) {
+            ForEach(entries) { entry in row(entry) }
         }
     }
 

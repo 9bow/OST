@@ -237,7 +237,7 @@ final class OSTTests: XCTestCase {
         let preferences = PreferencesStore(userDefaults: defaults)
         for kind in [OverlayPanelKind.source, .translation] {
             let state = OverlayState()
-            state.segments = (0..<50).map(segment)
+            state.segments = (0..<64).map(segment)
             let host = NSHostingView(rootView: OverlayContentView(kind: kind, state: state, preferences: preferences))
             let panel = SubtitlePanel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 300),
                                       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -260,14 +260,35 @@ final class OSTTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(200))
             let readingPosition = scroll.documentVisibleRect.minY
             XCTAssertLessThan(scroll.documentVisibleRect.maxY, document.bounds.maxY - 100)
-            state.segments.append(segment(50))
+            let correction = String(repeating: "A longer corrected sentence. ", count: 8)
+            state.segments[63].sourceText = correction
+            state.segments[63].translatedText = correction
+            state.segments.append(segment(64))
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(scroll.documentVisibleRect.minY, readingPosition, accuracy: 1)
 
             try scrollWheel(by: -4000)
             try await Task.sleep(for: .milliseconds(200))
-            state.segments.append(segment(51))
+            state.segments.append(segment(65))
             try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
+
+            // A one-point wheel adjustment still counts as being at the bottom.
+            try scrollWheel(by: 1)
+            try await Task.sleep(for: .milliseconds(100))
+            state.segments.append(segment(66))
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
+
+            // An earlier correction or late translation can reflow the history
+            // while the last visible subtitle stays exactly the same.
+            try scrollWheel(by: 1)
+            try await Task.sleep(for: .milliseconds(100))
+            let originalHeight = document.bounds.height
+            state.segments[65].sourceText = correction
+            state.segments[65].translatedText = correction
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertGreaterThan(document.bounds.height, originalHeight)
             XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
         }
     }
@@ -280,24 +301,44 @@ final class OSTTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let preferences = PreferencesStore(userDefaults: defaults)
+        preferences.translationColor = RGBAColor(red: 0, green: 1, blue: 0)
+        preferences.previewColor = RGBAColor(red: 0, green: 0, blue: 1)
+        let preview = TranscriptSegment(startTime: .seconds(2_000), language: .english,
+                                        sourceText: "Live", translatedText: "Live preview", isFinal: false)
         let host = NSHostingView(rootView: OverlayContentView(kind: .translation, state: state, preferences: preferences))
-        let panel = SubtitlePanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 218),
+        let panel = SubtitlePanel(contentRect: NSRect(x: 0, y: 0, width: 540, height: 188),
                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         defer { panel.close() }
         panel.contentView = host
         panel.orderFront(nil)
         func segment(_ index: Int) -> TranscriptSegment {
-            let repeats = index.isMultiple(of: 5) ? 8 : 1
+            let repeats = (index * 4 % 13) + 1
             return TranscriptSegment(startTime: .seconds(index), language: .english,
                                      sourceText: "Source \(index).",
-                                     translatedText: String(repeating: "번역 문장입니다. ", count: repeats),
+                                     translatedText: "\(index). " + String(repeating: "the last words ", count: repeats),
                                      isFinal: true)
         }
-        // Use a small rolling window to exercise repeated evictions in a few seconds.
+        // The scroll offset can report the bottom even when no text was drawn.
+        // Only the latest confirmed row is opaque green. The preview is blue.
+        func hasLatestTranslation() throws -> Bool {
+            host.displayIfNeeded()
+            panel.displayIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+                for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
+                    if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                       color.greenComponent > 0.9, color.redComponent < 0.2, color.alphaComponent > 0.9 {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
         for limit in [20, 1_000] {
             var history = (0..<limit).map(segment)
-            state.segments = history
+            state.segments = history + [preview]
             try await Task.sleep(for: .milliseconds(150))
             let point = NSPoint(x: host.bounds.midX, y: host.bounds.midY)
             let scroll = try XCTUnwrap(host.hitTest(point)?.enclosingScrollView)
@@ -305,11 +346,15 @@ final class OSTTests: XCTestCase {
             for index in limit..<(limit + 45) {
                 history.removeFirst()
                 history.append(segment(index))
-                state.segments = history
+                state.segments = history + [preview]
                 try await Task.sleep(for: .milliseconds(30))
                 host.layoutSubtreeIfNeeded()
                 XCTAssertGreaterThan(document.bounds.height, CGFloat(limit) * 30)
                 XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 1)
+                // Sample both the shortest and the longest wrapped rows.
+                if index % 13 == 0 || index % 13 == 3 {
+                    XCTAssertTrue(try hasLatestTranslation(), "Missing latest translation at \(index)")
+                }
             }
         }
     }
