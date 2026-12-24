@@ -77,10 +77,10 @@ public actor CoreAudioTapCapture {
         eventContinuation = pair.continuation
     }
 
-    public func start() throws -> AsyncStream<PCMChunk> {
+    public func start(boostQuietAudio: Bool = false) throws -> AsyncStream<PCMChunk> {
         if let audioStream, resources != nil { return audioStream.stream }
 
-        let audio = audioStream ?? PCMChunkStream()
+        let audio = audioStream ?? PCMChunkStream(boostQuietAudio: boostQuietAudio)
         audioStream = audio
         try startResources()
         return audio.stream

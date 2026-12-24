@@ -100,6 +100,11 @@ final class PreferencesStore: ObservableObject {
         set { snapshot.microphoneMode = newValue }
     }
 
+    var quietAudioBoost: QuietAudioBoost {
+        get { snapshot.quietAudioBoost }
+        set { snapshot.quietAudioBoost = newValue }
+    }
+
     var microphoneColor: RGBAColor {
         get { snapshot.microphoneColor }
         set { snapshot.microphoneColor = newValue }

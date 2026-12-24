@@ -48,6 +48,22 @@ public enum MicrophoneMode: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum QuietAudioBoost: String, Codable, CaseIterable, Sendable {
+    case off
+    case microphoneOnly
+    case systemAudioOnly
+    case both
+
+    public func applies(to source: AudioSource) -> Bool {
+        switch self {
+        case .off: false
+        case .microphoneOnly: source == .microphone
+        case .systemAudioOnly: source == .systemAudio
+        case .both: true
+        }
+    }
+}
+
 public enum SubtitleDisplayMode: String, Codable, CaseIterable, Sendable {
     case both
     case sourceOnly
@@ -90,6 +106,7 @@ public struct PreferencesSnapshot: Codable, Sendable, Equatable {
     public var mlxTranslationPrompt: String
     public var transcriptionVocabulary: String
     public var microphoneMode: MicrophoneMode
+    public var quietAudioBoost: QuietAudioBoost
     public var microphoneColor: RGBAColor
     public var overlayLayout: OverlayLayout
     public var subtitleDisplayMode: SubtitleDisplayMode
@@ -121,6 +138,7 @@ public struct PreferencesSnapshot: Codable, Sendable, Equatable {
         mlxTranslationPrompt: String = MLXPromptDefaults.translation,
         transcriptionVocabulary: String = "",
         microphoneMode: MicrophoneMode = .off,
+        quietAudioBoost: QuietAudioBoost = .off,
         microphoneColor: RGBAColor = RGBAColor(red: 0.35, green: 0.85, blue: 1),
         overlayLayout: OverlayLayout = .combined,
         subtitleDisplayMode: SubtitleDisplayMode = .both,
@@ -151,6 +169,7 @@ public struct PreferencesSnapshot: Codable, Sendable, Equatable {
         self.mlxTranslationPrompt = String(mlxTranslationPrompt.prefix(4_000))
         self.transcriptionVocabulary = String(transcriptionVocabulary.prefix(TranscriptionVocabulary.maximumCharacters))
         self.microphoneMode = microphoneMode
+        self.quietAudioBoost = quietAudioBoost
         self.microphoneColor = microphoneColor
         self.overlayLayout = overlayLayout
         self.subtitleDisplayMode = subtitleDisplayMode
@@ -183,6 +202,7 @@ public struct PreferencesSnapshot: Codable, Sendable, Equatable {
         case mlxTranslationPrompt
         case transcriptionVocabulary
         case microphoneMode
+        case quietAudioBoost
         case microphoneColor
         case overlayLayout
         case subtitleDisplayMode
@@ -219,6 +239,7 @@ public struct PreferencesSnapshot: Codable, Sendable, Equatable {
             mlxTranslationPrompt: try values.decodeIfPresent(String.self, forKey: .mlxTranslationPrompt) ?? MLXPromptDefaults.translation,
             transcriptionVocabulary: try values.decodeIfPresent(String.self, forKey: .transcriptionVocabulary) ?? "",
             microphoneMode: try values.decodeIfPresent(MicrophoneMode.self, forKey: .microphoneMode) ?? .off,
+            quietAudioBoost: try values.decodeIfPresent(QuietAudioBoost.self, forKey: .quietAudioBoost) ?? .off,
             microphoneColor: try values.decodeIfPresent(RGBAColor.self, forKey: .microphoneColor) ?? RGBAColor(red: 0.35, green: 0.85, blue: 1),
             overlayLayout: try values.decodeIfPresent(OverlayLayout.self, forKey: .overlayLayout) ?? .combined,
             subtitleDisplayMode: try values.decodeIfPresent(SubtitleDisplayMode.self, forKey: .subtitleDisplayMode) ?? .both,

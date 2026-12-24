@@ -157,12 +157,13 @@ final class AppModel: ObservableObject {
         try await transition(to: .requestingPermission)
         try Task.checkCancellation()
         let microphoneMode = preferences.microphoneMode
+        let boost = preferences.quietAudioBoost
         overlayState.microphoneMode = microphoneMode
         overlayCoordinator.applyPreferences()
         let microphoneAudio = microphoneMode.isEnabled
-            ? try await microphoneCapture.start() : nil
+            ? try await microphoneCapture.start(boostQuietAudio: boost.applies(to: .microphone)) : nil
         try Task.checkCancellation()
-        let audio = try await audioCapture.start()
+        let audio = try await audioCapture.start(boostQuietAudio: boost.applies(to: .systemAudio))
         overlayState.isListening = true
 
         let transcriptionConfiguration = try transcriptionConfiguration()

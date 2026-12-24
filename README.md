@@ -71,6 +71,12 @@ In Settings > Appearance > Microphone subtitles, choose a separate text color. M
 
 Capturing both inputs uses more memory and processing time. Use headphones to avoid transcribing speaker audio twice.
 
+## Quiet audio boost
+
+In **Settings > General > Quiet audio boost**, choose Off (default), Microphone only, System audio only, or Both. Restart capture to apply the change. Microphone capture must be enabled separately.
+
+OST automatically raises quiet audio for transcription on the selected inputs. Device volume stays unchanged. Background noise can also get louder.
+
 ## Keyword boosting
 
 Keyword boosting gives Qwen3 ASR preferred spellings for spoken terms. In Settings > Models, select Qwen3 ASR as the transcription provider. Under Keyword boosting, enter one short term per line. Restart capture after changes. Clear the list to disable the hints.

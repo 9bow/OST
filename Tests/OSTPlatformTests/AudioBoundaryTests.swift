@@ -1,6 +1,56 @@
 @preconcurrency import AVFoundation
+import OSTCore
 @testable import OSTPlatform
 import Testing
+
+@Test(arguments: QuietAudioBoost.allCases, AudioSource.allCases)
+func quietAudioBoostReachesEndpointDetectionOnlyForSelectedInputs(mode: QuietAudioBoost, source: AudioSource) async throws {
+    let selected = mode == .both || (source == .microphone ? mode == .microphoneOnly : mode == .systemAudioOnly)
+    var audio = PCMChunkStream(boostQuietAudio: mode.applies(to: source))
+    let quiet: [Float] = (0..<320).map { $0.isMultiple(of: 2) ? 0.002 : -0.002 }
+    audio.append(Array(quiet.prefix(120)))
+    audio.append(Array(quiet.dropFirst(120)))
+    audio.append([Float](repeating: 0, count: 320))
+    audio.finish()
+
+    var iterator = audio.stream.makeAsyncIterator()
+    let first = await iterator.next()
+    let second = await iterator.next()
+    let speech = try #require(first)
+    let silence = try #require(second)
+    #expect(speech.startTime == .zero)
+    #expect(silence.startTime == .milliseconds(20))
+    #expect(silence.samples.allSatisfy { $0 == 0 })
+    if selected {
+        #expect(speech.samples == quiet.map { $0 * 6 })
+    } else {
+        #expect(speech.samples == quiet)
+    }
+    var detector = EndpointDetector(silenceDuration: 0.02)
+    #expect(detector.observe(speech.samples) == (selected ? .speechStarted : .idle))
+    #expect(detector.observe(silence.samples) == (selected ? .endpoint : .idle))
+}
+
+@Test func quietAudioBoostPreservesNormalAudioAndRecoversAfterLoudFrames() async throws {
+    var audio = PCMChunkStream(boostQuietAudio: true)
+    let noise = [Float](repeating: 0.0001, count: 320)
+    let normal = [Float](repeating: 0.08, count: 320)
+    let quiet = [Float](repeating: 0.003, count: 320)
+    audio.append(noise + quiet + normal + quiet)
+    audio.append([Float](repeating: 0, count: 320 * 50))
+    audio.append(Array(quiet.prefix(17)))
+    audio.finish()
+    var frames: [PCMChunk] = []
+    for await chunk in audio.stream { frames.append(chunk) }
+    try #require(frames.count == 55)
+    #expect(frames[0].samples == noise)
+    #expect(frames[1].samples.allSatisfy { abs($0 - 0.015) < 0.000001 })
+    #expect(frames[2].samples == normal)
+    #expect(frames[3].samples == quiet)
+    let tail = try #require(frames.last)
+    #expect(tail.samples.count == 17)
+    #expect(tail.samples.allSatisfy { abs($0 - 0.015) < 0.000001 })
+}
 
 @Test func convertedStreamKeepsShortBurstsAndFlushesTheLastPartialFrame() async {
     var audio = PCMChunkStream()

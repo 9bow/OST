@@ -104,6 +104,33 @@ final class OSTTests: XCTestCase {
         XCTAssertFalse(snapshot.sessionLoggingEnabled)
         XCTAssertNil(snapshot.sessionLogDirectoryBookmark)
         XCTAssertEqual(snapshot.microphoneMode, .off)
+        XCTAssertEqual(snapshot.quietAudioBoost, .off)
+    }
+
+    @MainActor
+    func testQuietAudioBoostPersistsWithoutEnablingMicrophoneCapture() {
+        let suiteName = "OSTTests.quiet-audio.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let preferences = PreferencesStore(userDefaults: defaults)
+        for mode in QuietAudioBoost.allCases + [.off] {
+            preferences.quietAudioBoost = mode
+            let restored = PreferencesStore(userDefaults: defaults)
+            XCTAssertEqual(restored.quietAudioBoost, mode)
+            XCTAssertEqual(restored.microphoneMode, .off)
+        }
+    }
+
+    func testQuietAudioBoostIsLocalized() {
+        let keys = [
+            "Quiet audio boost", "Apply to", "Off", "Microphone only", "System audio only", "Both",
+            "Boosts quiet sounds for transcription only. Background noise may also increase. Restart capture after changes."
+        ]
+        for language in AppDisplayLanguage.allCases where language != .english {
+            for key in keys {
+                XCTAssertNotEqual(AppCopy.text(key, language: language), key)
+            }
+        }
     }
 
     @MainActor

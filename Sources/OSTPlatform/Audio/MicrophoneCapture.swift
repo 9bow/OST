@@ -25,12 +25,12 @@ public actor MicrophoneCapture {
         failureContinuation = pair.continuation
     }
 
-    public func start() async throws -> AsyncStream<PCMChunk> {
+    public func start(boostQuietAudio: Bool = false) async throws -> AsyncStream<PCMChunk> {
         if let audioStream, engine != nil { return audioStream.stream }
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             throw MicrophoneCaptureError.permissionDenied
         }
-        let audio = PCMChunkStream()
+        let audio = PCMChunkStream(boostQuietAudio: boostQuietAudio)
         audioStream = audio
         do {
             try startResources()

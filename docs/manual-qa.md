@@ -87,6 +87,13 @@ The test processes 100,000 synthetic segments. It measures peak resident memory 
 - For MLX translation, confirm only translated text is displayed and prompt/prefix echoes are removed.
 - Edit the MLX translation prompt and restore the default prompt.
 
+## Quiet audio boost
+
+- Confirm Settings > General > Quiet audio boost defaults to Off on a new install and after upgrading from 0.3.6.
+- With microphone capture disabled, select Both. Restart capture and confirm there is no microphone permission prompt.
+- With headphones and both inputs enabled, try Off, Microphone only, System audio only, and Both. Restart capture after each change. Compare the same quiet phrase on each input, followed by normal speech and silence.
+- Verify that device volume stays unchanged and check for unwanted captions during background noise. Relaunch OST and check that the selected inputs persist.
+
 ## Keyword boosting
 
 - In Settings > Models, enter a product name and a technical term under Keyword boosting, one term per line.

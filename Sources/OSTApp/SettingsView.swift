@@ -147,6 +147,18 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            Section(t("Quiet audio boost")) {
+                Picker(t("Apply to"), selection: quietAudioBoostBinding) {
+                    Text(t("Off")).tag(QuietAudioBoost.off)
+                    Text(t("Microphone only")).tag(QuietAudioBoost.microphoneOnly)
+                    Text(t("System audio only")).tag(QuietAudioBoost.systemAudioOnly)
+                    Text(t("Both")).tag(QuietAudioBoost.both)
+                }
+                .accessibilityIdentifier("quietAudioBoost")
+                Text(t("Boosts quiet sounds for transcription only. Background noise may also increase. Restart capture after changes."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Section(t("Endpoint detection (EPD)")) {
                 LabeledContent(t("Silence interval")) {
                     HStack {
@@ -705,6 +717,10 @@ struct SettingsView: View {
     }
     private var microphoneModeBinding: Binding<MicrophoneMode> {
         Binding(get: { model.preferences.microphoneMode }, set: { model.preferences.microphoneMode = $0 })
+    }
+
+    private var quietAudioBoostBinding: Binding<QuietAudioBoost> {
+        Binding(get: { model.preferences.quietAudioBoost }, set: { model.preferences.quietAudioBoost = $0 })
     }
     private var microphoneColorBinding: Binding<Color> {
         colorBinding(get: { model.preferences.microphoneColor }, set: { model.preferences.microphoneColor = $0 })

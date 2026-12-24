@@ -5,6 +5,7 @@ import Testing
 @Test func microphonePreferencesMigrateAndRoundTrip() throws {
     let legacy = try JSONDecoder().decode(PreferencesSnapshot.self, from: Data("{}".utf8))
     #expect(legacy.microphoneMode == .off)
+    #expect(legacy.quietAudioBoost == .off)
     #expect(legacy.microphoneColor != legacy.sourceColor)
     #expect(legacy.microphoneColor != legacy.translationColor)
     for mode in MicrophoneMode.allCases {
