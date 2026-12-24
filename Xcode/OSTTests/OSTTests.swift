@@ -694,6 +694,40 @@ final class OSTTests: XCTestCase {
     }
 
     @MainActor
+    func testMixedLanguagesPrepareEachPackOnceAndRetryInOrder() async {
+        let coordinator = TranslationPackCoordinator()
+        let first = UUID(), second = UUID(), third = UUID()
+        var delivered: [Set<UUID>] = []
+        coordinator.request(source: .english, target: .korean, segmentID: first) { delivered.append($0) }
+        let english = coordinator.configuration
+        await coordinator.prepare {
+            coordinator.request(source: .chineseSimplified, target: .korean, segmentID: second) { delivered.append($0) }
+            coordinator.request(source: .english, target: .korean, segmentID: third) { delivered.append($0) }
+            XCTAssertEqual(coordinator.configuration, english)
+        }
+        XCTAssertEqual(delivered, [[first, third]])
+        XCTAssertNotNil(coordinator.configuration)
+        XCTAssertNotEqual(coordinator.configuration, english)
+        await coordinator.prepare {}
+        XCTAssertEqual(delivered, [[first, third], [second]])
+        XCTAssertNil(coordinator.configuration)
+    }
+
+    @MainActor
+    func testFailedPackDoesNotBlockNextLanguage() async {
+        let coordinator = TranslationPackCoordinator()
+        let second = UUID()
+        var delivered = Set<UUID>()
+        coordinator.request(source: .english, target: .korean, segmentID: UUID()) { _ in XCTFail() }
+        coordinator.request(source: .chineseTraditional, target: .korean, segmentID: second) { delivered = $0 }
+        await coordinator.prepare { throw CocoaError(.fileReadUnknown) }
+        XCTAssertNotNil(coordinator.configuration)
+        await coordinator.prepare {}
+        XCTAssertEqual(delivered, [second])
+        XCTAssertNil(coordinator.configuration)
+    }
+
+    @MainActor
     func testChangingTranslationPackDuringPreparationDiscardsOldRequests() async {
         let coordinator = TranslationPackCoordinator()
         let replacement = UUID()
@@ -711,6 +745,7 @@ final class OSTTests: XCTestCase {
     func testCancelledTranslationPackDoesNotReplayPendingSegments() async {
         let coordinator = TranslationPackCoordinator()
         coordinator.request(source: .english, target: .korean, segmentID: UUID()) { _ in XCTFail() }
+        coordinator.request(source: .chineseSimplified, target: .korean, segmentID: UUID()) { _ in XCTFail() }
         await coordinator.prepare { coordinator.cancel() }
         XCTAssertNil(coordinator.configuration)
     }

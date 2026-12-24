@@ -71,6 +71,12 @@ In Settings > Appearance > Microphone subtitles, choose a separate text color. M
 
 Capturing both inputs uses more memory and processing time. Use headphones to avoid transcribing speaker audio twice.
 
+## Multilingual input
+
+In **Settings > Models**, install and select Qwen3 ASR (MLX). Under **General**, set **Input language** to **Automatic detection (MLX ASR)** and choose one target language. Restart capture. For example, English and Chinese speech can both be translated into Korean. Apple Translation may prompt for each language pack.
+
+OST detects English, Chinese, Japanese, and Korean per confirmed utterance. When the writing systems are distinct, it also splits mixed phrases for translation. Short names and shared characters can be ambiguous. Automatic mode waits for confirmed speech and does not separate overlapping speakers. Apple Speech uses a fixed input language.
+
 ## Quiet audio boost
 
 In **Settings > General > Quiet audio boost**, choose Off (default), Microphone only, System audio only, or Both. Restart capture to apply the change. Microphone capture must be enabled separately.

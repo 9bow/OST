@@ -32,6 +32,13 @@ Use this checklist for a release candidate built on macOS 26 or later on Apple S
 - Deny permission and confirm OST shows a clear error and a button to open the relevant System Settings page.
 - Grant permission, restart capture, and confirm system audio is transcribed.
 
+## Multilingual input
+
+- Select Qwen3 ASR, automatic input, and Korean output. Restart capture and alternate English, Chinese, English, then Korean. Check that each first utterance after a switch uses the right translation pair and Korean passes through unchanged.
+- Play English followed immediately by Chinese without a pause, then reverse the order. Check both scripts and their Korean translations in the overlay and session files. Repeat with the microphone set to transcribe and translate.
+- With both Apple Translation packs missing, confirm each request is shown in turn. Decline the first and verify the next still works. Stop capture while waiting and confirm stale text is never replayed.
+- Switch to fixed input and confirm the preview still updates and embedded names are preserved.
+
 ## Continuous subtitles
 
 - Watch a video or join a meeting for at least 10 minutes.

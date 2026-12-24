@@ -121,6 +121,11 @@ struct SettingsView: View {
                         )
                 }
             }
+            if model.preferences.sourceMode == .automatic {
+                Text(t("Switch between English, Chinese, Japanese, and Korean. Confirmed phrases are translated into the target language. Restart capture after changes."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Picker(t("Target language"), selection: targetBinding) {
                 ForEach(SupportedLanguage.productPickerCases, id: \.self) { productLanguage in
                     let language = productLanguage.applyingChinesePreference(

@@ -267,11 +267,73 @@ private actor TestTranslationProvider: TranslationProvider {
     #expect(visible.last?.sourceText == "current")
 }
 
-@Test func automaticLanguageRequiresTwoMatchingUtterancesToSwitch() async {
-    let stabilizer = AutomaticLanguageStabilizer()
-    #expect(await stabilizer.observe(.english) == .english)
-    #expect(await stabilizer.observe(.japanese) == .english)
-    #expect(await stabilizer.observe(.japanese) == .japanese)
+private func recognize(
+    _ text: String,
+    detected: String?,
+    mode: SourceLanguageMode = .automatic,
+    chinese: ChineseScriptPreference = .simplified
+) -> [TranscriptEvent] {
+    MLXTranscription.finalEvents(
+        text: text, detectedLanguage: detected, prompt: MLXPromptDefaults.transcription,
+        configuration: TranscriptionConfiguration(sourceMode: mode, chineseScriptPreference: chinese),
+        segmentID: UUID(), startTime: .seconds(1), endTime: .seconds(6)
+    )
+}
+
+@Test func automaticLanguageFollowsEachUtteranceImmediately() {
+    let events = recognize("Let's start.", detected: "English")
+        + recognize("开始吧。", detected: "Chinese")
+        + recognize("Thank you.", detected: "en")
+    #expect(events.compactMap { $0.segment?.language } == [.english, .chineseSimplified, .english])
+    #expect(recognize("Bonjour", detected: "French") == [.unsupportedLanguage])
+    #expect(recognize("", detected: nil) == [.silence])
+}
+
+@Test func mixedUtterancesPreserveLanguageOrderAndChinesePreference() {
+    for tag in ["English", "Chinese", "Chinese, English"] {
+        let segments = recognize("开始吧。Let's start now,谢谢大家！", detected: tag, chinese: .traditional)
+            .compactMap(\.segment)
+        #expect(segments.map(\.language) == [.chineseTraditional, .english, .chineseTraditional])
+        #expect(segments.map(\.sourceText) == ["开始吧。", "Let's start now,", "谢谢大家！"])
+        #expect(segments.allSatisfy { $0.isFinal && $0.startTime == .seconds(1) && $0.endTime == .seconds(6) })
+        #expect(Set(segments.map(\.id)).count == 3)
+    }
+}
+
+@Test func mixedLanguageTranslationKeepsRepeatedPhrasesAndPassesThroughKorean() async {
+    let events = recognize("Hello! 你好。안녕하세요. Hello!", detected: "English")
+    let provider = TestTranslationProvider(id: .appleTranslation, prefix: "ko:")
+    let store = SegmentStore()
+    let scheduler = TranslationScheduler()
+    for event in events {
+        await store.merge(event, limit: .max)
+        await scheduler.submit(event, target: .korean, primary: provider)
+    }
+    await scheduler.finish()
+    for await update in scheduler.updates {
+        guard case .translated(let id, let text, let final, _) = update else {
+            Issue.record("Translation failed")
+            continue
+        }
+        _ = await store.applyTranslation(segmentID: id, text: text, isFinal: final, limit: .max)
+    }
+    let visible = await store.visibleSegments(limit: .max)
+    #expect(visible.map(\.language) == [.english, .chineseSimplified, .korean, .english])
+    #expect(visible.compactMap(\.translatedText) == ["ko:Hello!", "ko:你好。", "안녕하세요.", "ko:Hello!"])
+    #expect(await provider.calls == 3)
+}
+
+@Test func fixedInputAndEmbeddedNamesStayTogether() {
+    let mixed = "Hello world. 你好。"
+    let fixed = recognize(mixed, detected: nil, mode: .fixed(.english))
+    #expect(fixed.count == 1 && fixed.first?.segment?.sourceText == mixed)
+    for (text, tag) in [("今天用 OST 做字幕。", "Chinese"), ("東京で会いましょう。", "Japanese"),
+                        ("버전 0.3.7을 설치합니다.", "Korean"), ("The time is 10:15.", "English")] {
+        let events = recognize(text, detected: tag)
+        #expect(events.count == 1 && events.first?.segment?.sourceText == text)
+    }
+    let japanese = recognize("See you. 明日会いましょう。", detected: "English")
+    #expect(japanese.compactMap { $0.segment?.language } == [.english, .japanese])
 }
 
 @Test func sameLanguageSkipsTranslationProvider() async {

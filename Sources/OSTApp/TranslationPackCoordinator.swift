@@ -20,10 +20,15 @@ final class TranslationPackCoordinator: ObservableObject {
     @Published var configuration: TranslationSession.Configuration?
     @Published var errorText: String?
 
-    private var requestID = UUID()
-    private var pendingIDs = Set<UUID>()
-    private var completion: (@MainActor @Sendable (Set<UUID>) async -> Void)?
-    private var requestedPair: (source: SupportedLanguage, target: SupportedLanguage)?
+    private struct Request {
+        let id = UUID()
+        let source: SupportedLanguage
+        let target: SupportedLanguage
+        var ids: Set<UUID>
+        let completion: @MainActor @Sendable (Set<UUID>) async -> Void
+    }
+
+    private var requests: [Request] = []
     var onFailure: (@MainActor @Sendable () -> Void)?
 
     func request(
@@ -32,17 +37,23 @@ final class TranslationPackCoordinator: ObservableObject {
         segmentID: UUID,
         completion: @escaping @MainActor @Sendable (Set<UUID>) async -> Void
     ) {
-        self.completion = completion
         errorText = nil
-        if configuration != nil,
-           requestedPair?.source == source,
-           requestedPair?.target == target {
-            pendingIDs.insert(segmentID)
+        if let active = requests.first, active.target != target { cancel() }
+        if let index = requests.firstIndex(where: { $0.source == source }) {
+            requests[index].ids.insert(segmentID)
             return
         }
-        requestID = UUID()
-        requestedPair = (source, target)
-        pendingIDs = [segmentID]
+        requests.append(Request(source: source, target: target, ids: [segmentID], completion: completion))
+        if requests.count == 1 { showNextRequest() }
+    }
+
+    private func showNextRequest() {
+        guard let request = requests.first else {
+            configuration = nil
+            return
+        }
+        let source = request.source
+        let target = request.target
         if #available(macOS 26.4, *) {
             configuration = TranslationSession.Configuration(
                 source: source.locale.language,
@@ -58,17 +69,14 @@ final class TranslationPackCoordinator: ObservableObject {
     }
 
     func retainPendingSegments(in segments: [TranscriptSegment]) {
-        if pendingIDs.count > segments.count {
-            pendingIDs.formIntersection(segments.lazy.map(\.id))
+        for index in requests.indices where requests[index].ids.count > segments.count {
+            requests[index].ids.formIntersection(segments.lazy.map(\.id))
         }
     }
 
     func cancel() {
-        requestID = UUID()
+        requests.removeAll()
         configuration = nil
-        requestedPair = nil
-        pendingIDs.removeAll()
-        completion = nil
     }
 
     func prepare(using session: TranslationSession) async {
@@ -77,19 +85,19 @@ final class TranslationPackCoordinator: ObservableObject {
     }
 
     func prepare(_ operation: () async throws -> Void) async {
-        let id = requestID
+        guard let id = requests.first?.id else { return }
         do {
             try await operation()
-            guard requestID == id else { return }
-            let callback = completion
-            let ids = pendingIDs
-            cancel()
-            // Clearing the configuration can cancel SwiftUI's translationTask.
-            await Task { await callback?(ids) }.value
+            guard requests.first?.id == id else { return }
+            let completed = requests.removeFirst()
+            showNextRequest()
+            // Changing configuration can cancel SwiftUI's translationTask.
+            await Task { await completed.completion(completed.ids) }.value
         } catch {
-            guard requestID == id else { return }
+            guard requests.first?.id == id else { return }
             errorText = "번역 언어팩을 준비하지 못했습니다."
-            cancel()
+            requests.removeFirst()
+            showNextRequest()
             onFailure?()
         }
     }

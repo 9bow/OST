@@ -95,7 +95,6 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
     private var runTask: Task<Void, Never>?
     private var streamingSession: StreamingInferenceSession?
     private var streamingEventsTask: Task<Void, Never>?
-    private let languageStabilizer = AutomaticLanguageStabilizer()
 
     public init() {}
 
@@ -105,7 +104,6 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
         }
         model = try await Qwen3ASRModel.fromModelDirectory(directory)
         self.configuration = configuration
-        await languageStabilizer.reset()
     }
 
     public func transcribe(_ audio: AsyncStream<PCMChunk>) -> AsyncThrowingStream<TranscriptEvent, Error> {
@@ -297,52 +295,18 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
         )
         try Task.checkCancellation()
 
-        let language: SupportedLanguage
-        switch configuration.sourceMode {
-        case .fixed(let fixed):
-            language = fixed
-        case .automatic:
-            guard let detected = try? Self.mapDetectedLanguage(
-                    output.language,
-                    chinesePreference: configuration.chineseScriptPreference
-                  ) else {
-                await continuation.emit(.unsupportedLanguage)
-                return
-            }
-            language = await languageStabilizer.observe(detected)
-        }
-        let text = MLXModelOutputSanitizer.transcription(
-            output.text,
+        let events = MLXTranscription.finalEvents(
+            text: output.text,
+            detectedLanguage: output.language,
             prompt: prompt,
-            language: language
-        )
-        guard !text.isEmpty else {
-            await continuation.emit(.silence)
-            return
-        }
-        await continuation.emit(.segment(TranscriptSegment(
-            id: segmentID,
+            configuration: configuration,
+            segmentID: segmentID,
             startTime: startTime,
-            endTime: startTime + .seconds(duration),
-            language: language,
-            sourceText: text,
-            isFinal: true
-        )))
+            endTime: startTime + .seconds(duration)
+        )
+        for event in events { await continuation.emit(event) }
         if output.totalTime > duration, duration > 0 {
             await continuation.emit(.overload)
-        }
-    }
-
-    private static func mapDetectedLanguage(
-        _ value: String?,
-        chinesePreference: ChineseScriptPreference
-    ) throws -> SupportedLanguage {
-        switch value?.lowercased() {
-        case "en", "english": .english
-        case "zh", "chinese", "mandarin": chinesePreference.language
-        case "ja", "japanese": .japanese
-        case "ko", "korean": .korean
-        default: throw Qwen3ASRAdapterError.unsupportedLanguage(value)
         }
     }
 
