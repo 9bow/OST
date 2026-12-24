@@ -214,15 +214,15 @@ private struct LatestSubtitleView: View {
             .foregroundStyle(foregroundColor)
             .defaultScrollAnchor(.bottom)
             .scrollPosition($position)
-            .onChange(of: stableEntries) {
-                // Earlier corrections and out-of-order translations can also change the height.
-                if followsLatest { position.scrollTo(edge: .bottom) }
-            }
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentSize.height - geometry.visibleRect.maxY <= OverlaySizing.rowSpacing
-            } action: { _, atBottom in
-                followsLatest = atBottom || !position.isPositionedByUser
-                if followsLatest {
+            .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { previous, current in
+                // A reflow can move the bottom while the last wheel event still
+                // marks the position as user-controlled. Keep the prior intent.
+                let resized = previous.contentSize != current.contentSize || previous.containerSize != current.containerSize
+                if current.contentSize.height - current.visibleRect.maxY <= OverlaySizing.rowSpacing {
+                    followsLatest = true
+                } else if !resized && position.isPositionedByUser {
+                    followsLatest = false
+                } else if followsLatest {
                     position.scrollTo(edge: .bottom)
                 }
             }
