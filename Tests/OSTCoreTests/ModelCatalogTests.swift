@@ -3,13 +3,20 @@ import Testing
 
 @Test func bundledManifestIsExactAndValid() throws {
     let catalog = try ModelCatalog.bundled()
-    #expect(catalog.models.count == 4)
-    #expect(Set(catalog.models.map(\.adapter)) == [.qwen3ASR, .qwen3Translation])
+    #expect(catalog.models.count == 5)
+    #expect(Set(catalog.models.map(\.adapter)) == [.qwen3ASR, .qwen3Translation, .sortformer])
     for model in catalog.models {
         #expect(model.downloadBytes == model.files.reduce(0) { $0 + $1.bytes })
         #expect(model.revision.count == 40)
         #expect(model.files.allSatisfy { $0.sha256.count == 64 })
-        #expect(model.license.spdxID == "Apache-2.0")
+        if model.adapter == .sortformer {
+            #expect(model.task == .diarization)
+            #expect(model.license.spdxID == "LicenseRef-NVIDIA-Open-Model")
+            #expect(model.files.map(\.path) == ["config.json", "model.safetensors"])
+            #expect(try ThirdPartyNotices.text(at: model.license.noticeResource).contains("NVIDIA Open Model License Agreement"))
+        } else {
+            #expect(model.license.spdxID == "Apache-2.0")
+        }
     }
 }
 

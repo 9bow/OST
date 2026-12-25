@@ -1,4 +1,4 @@
-# OST 0.3.7 Manual QA
+# OST 0.3.8 Manual QA
 
 Use this checklist for a release candidate built on macOS 26 or later on Apple Silicon.
 
@@ -17,7 +17,7 @@ Use this checklist for a release candidate built on macOS 26 or later on Apple S
 - Run `script/test.sh` and confirm the Xcode unit tests pass.
 - Run `script/verify_privacy.sh --static`.
 - Build the Release configuration for `platform=macOS,arch=arm64`.
-- Verify `CFBundleShortVersionString` is `0.3.7` and `CFBundleVersion` is `13`.
+- Verify `CFBundleShortVersionString` is `0.3.8` and `CFBundleVersion` is `14`.
 - Verify the app and embedded XPC with `codesign --verify --deep --strict`.
 - Confirm the main app has no network client entitlement and the downloader XPC does.
 
@@ -26,7 +26,7 @@ Use this checklist for a release candidate built on macOS 26 or later on Apple S
 - Launch the packaged app and confirm the OST icon appears in the menu bar without a Dock icon.
 - On a clean first launch, confirm the overlay is unlocked and can be moved or resized; after locking it, relaunch and confirm the saved lock choice is restored.
 - Choose **Settings…** and confirm the Settings window opens in front as the active key window.
-- Open Settings > General. Make sure that Version shows `0.3.7 (13)` and matches the app bundle.
+- Open Settings > General. Make sure that Version shows `0.3.8 (14)` and matches the app bundle.
 - Select an MLX transcription model that is not downloaded, start capture, and confirm macOS requests System Audio Capture permission before opening Model settings.
 - Switch to Apple Speech after selecting automatic input, then start capture and confirm the input is repaired to a fixed language instead of opening Model settings.
 - Deny permission and confirm OST shows a clear error and a button to open the relevant System Settings page.
@@ -59,11 +59,11 @@ On a Mac, compile the isolated memory test from the repository root. Run the res
 
 ```bash
 xcrun swiftc -O -parse-as-library Sources/OSTCore/Domain/{Language,Transcript}.swift \
-  Sources/OSTCore/Pipelines/{SegmentStore,SessionLogWriter}.swift script/test_long_session.swift -o /tmp/ost-long-session-test
+  Sources/OSTCore/Pipelines/{SegmentStore,SessionLogWriter,SpeakerDiarization}.swift script/test_long_session.swift -o /tmp/ost-long-session-test
 /tmp/ost-long-session-test
 ```
 
-The test processes 100,000 synthetic segments. It measures peak resident memory after warm-up and counts lines in both session files.
+The test processes 100,000 synthetic segments and delayed speaker labels on two independent input timelines. It measures peak resident memory after warm-up and counts lines in both session files.
 
 - Record continuously with session files enabled for at least one hour.
 - Record memory use in Activity Monitor after warm-up and every 15 minutes.
@@ -93,6 +93,21 @@ The test processes 100,000 synthetic segments. It measures peak resident memory 
 - Download one available MLX model, confirm progress/cancel/resume, then test **Show in Finder** and **Delete Downloaded Model**.
 - For MLX translation, confirm only translated text is displayed and prompt/prefix echoes are removed.
 - Edit the MLX translation prompt and restore the default prompt.
+
+## Speaker diarization
+
+- In General, check Off, Microphone only, System audio only, and Both independently of Quiet audio boost. Restart capture after changing the selection. Selecting an input must not enable the microphone.
+- Start with no model installed. Check the menu notice and confirm transcription continues. Download Sortformer in Models and restart capture.
+- With two speakers taking turns, compare confirmed source and translation rows. A label can arrive later. Check that text is neither duplicated nor retranslated and the scroll position is preserved. Numbers are local to each input. Check that short and overlapping turns can stay unlabeled.
+- Stop midway through a two-second window, restart, and check for stale labels. Under memory pressure, confirm the notice appears and transcription continues.
+- To exercise the Metal model with the public 30 s fixture, set the following variables for the test runner. Use a verified model directory containing config.json and model.safetensors. No live capture is required.
+
+```bash
+TEST_RUNNER_OST_TEST_SORTFORMER_DIR="/path/to/verified/model" \
+TEST_RUNNER_OST_TEST_SORTFORMER_MINUTES=20 script/test.sh
+```
+
+The opt-in test checks both input clocks, turn bounds, active memory after warm-up, cache size and restoration of the previous MLX cache limit. A second test forces a queue overflow and compares cancellation with a normal drain across consecutive sessions. Audio is processed faster than real time.
 
 ## Quiet audio boost
 
@@ -148,7 +163,7 @@ The test processes 100,000 synthetic segments. It measures peak resident memory 
 
 ## Packaging
 
-- Extract `OST-0.3.7-macos-arm64.zip` to a clean directory.
+- Extract `OST-0.3.8-macos-arm64.zip` to a clean directory.
 - Confirm the executable is arm64 and the app contains `en`, `zh-Hans`, `ja`, and `ko` resources.
 - Re-run strict code-sign verification on the extracted app.
 - Launch the extracted app. If quarantine blocks the ad-hoc build, follow the README note and record the exact Gatekeeper message.

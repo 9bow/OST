@@ -11,16 +11,27 @@ struct LongSessionTest {
         let store = SegmentStore()
         let urls = try await writer.start(directory: directory)
         var warmPeak = 0
+        let samples = [Float](repeating: 0, count: 32_000)
 
         for index in 1...100_000 {
+            let start = Duration.seconds((index - 1) / 2 * 2)
             let segment = TranscriptSegment(
-                startTime: .seconds(index * 3), language: .english,
+                startTime: start, endTime: start + .seconds(2), language: .english,
                 sourceText: "Transcript \(index).", isFinal: true,
                 audioSource: index.isMultiple(of: 2) ? .microphone : .systemAudio
             )
             let text = "번역 \(index)."
             await store.merge(.segment(segment), limit: .max)
-            let visible = await store.applyTranslation(segmentID: segment.id, text: text, limit: .max)
+            _ = await store.applyTranslation(segmentID: segment.id, text: text, limit: .max)
+            var speakers = SpeakerWindow(
+                source: segment.audioSource, chunk: PCMChunk(samples: samples, startTime: start)
+            )
+            speakers.add(speaker: index % 4, from: 0, to: 2.08)
+            guard let visible = await store.applySpeakers(speakers),
+                  let last = visible.last, last.id == segment.id,
+                  last.translatedText == text, last.speakerNumber == index % 4 + 1 else {
+                preconditionFailure("Speaker update lost a segment or its translation")
+            }
             try await writer.recordTranscript(id: segment.id, text: segment.sourceText, audioSource: segment.audioSource)
             try await writer.recordTranslation(id: segment.id, text: text)
 

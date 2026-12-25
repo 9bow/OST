@@ -19,13 +19,15 @@ public struct PCMChunk: Sendable, Equatable {
 
 public struct TranscriptSegment: Identifiable, Sendable, Equatable {
     public let id: UUID
-    public let startTime: Duration
+    public internal(set) var startTime: Duration
     public var endTime: Duration?
     public var language: SupportedLanguage
     public var sourceText: String
     public var translatedText: String?
     public var isFinal: Bool
     public var audioSource: AudioSource
+    /// Session-local and independent for each input. Never sent to a translator.
+    public var speakerNumber: Int?
 
     public init(
         id: UUID = UUID(),

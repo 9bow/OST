@@ -92,6 +92,22 @@
         { "path": "tokenizer_config.json", "bytes": 9706, "sha256": "253153d0738ceb4c668d2eff957714dd2bea0b56de772a9fdccd96cbf517e6a0" },
         { "path": "vocab.json", "bytes": 2776833, "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910" }
       ]
+    },
+    {
+      "id": "mlx-community/diar_streaming_sortformer_4spk-v2.1-fp16",
+      "revision": "e23e6404bd9859e93edbf94a740eb1c7fc58f12e",
+      "adapter": "sortformer",
+      "task": "diarization",
+      "quantization": "FP16",
+      "supportedLanguages": ["english", "chineseSimplified", "chineseTraditional", "japanese", "korean"],
+      "capabilities": { "automaticLanguageDetection": false, "volatileTranscription": false, "experimental": true },
+      "downloadBytes": 236109834,
+      "estimatedPeakBytes": 800000000,
+      "license": { "spdxID": "LicenseRef-NVIDIA-Open-Model", "name": "NVIDIA Open Model License", "noticeResource": "ThirdParty/NVIDIA-Open-Model.txt" },
+      "files": [
+        { "path": "config.json", "bytes": 1702, "sha256": "17c9f943bed07b0593f2b8dca01e0be6a418053becc6148b01ecabdff9cbd84d" },
+        { "path": "model.safetensors", "bytes": 236108132, "sha256": "3b60b8df29e59a8abaf8061ceeeae6e9284a68fbcd2e762c68f5e058bfceebfa" }
+      ]
     }
   ]
 }

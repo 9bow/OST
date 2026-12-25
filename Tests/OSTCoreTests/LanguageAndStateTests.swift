@@ -14,7 +14,7 @@ private actor LimitedTranscriptionProvider: TranscriptionProvider {
     func prepare(configuration: TranscriptionConfiguration) {}
 
     func transcribe(
-        _ audio: AsyncStream<PCMChunk>
+        _ audio: AsyncStream<PCMChunk>, speakerAudio: SpeakerAudioSink?
     ) -> AsyncThrowingStream<TranscriptEvent, Error> {
         AsyncThrowingStream { $0.finish() }
     }

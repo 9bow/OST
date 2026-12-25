@@ -80,7 +80,7 @@ final class OSTTests: XCTestCase {
 
     func testBundledCatalogIsValid() throws {
         let catalog = try ModelCatalog.bundled()
-        XCTAssertEqual(catalog.models.count, 4)
+        XCTAssertEqual(catalog.models.count, 5)
         XCTAssertNoThrow(try catalog.validate())
     }
 
@@ -105,6 +105,7 @@ final class OSTTests: XCTestCase {
         XCTAssertNil(snapshot.sessionLogDirectoryBookmark)
         XCTAssertEqual(snapshot.microphoneMode, .off)
         XCTAssertEqual(snapshot.quietAudioBoost, .off)
+        XCTAssertEqual(snapshot.speakerDiarization, .off)
     }
 
     @MainActor
@@ -121,8 +122,30 @@ final class OSTTests: XCTestCase {
         }
     }
 
-    func testQuietAudioBoostIsLocalized() {
+    @MainActor
+    func testSpeakerSelectionPersistsIndependentlyOfBoostAndCapture() {
+        let suite = "OSTTests.speakers.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = PreferencesStore(userDefaults: defaults)
+        preferences.quietAudioBoost = .systemAudioOnly
+        for mode in AudioInputSelection.allCases + [.off] {
+            preferences.speakerDiarization = mode
+            let restored = PreferencesStore(userDefaults: defaults)
+            XCTAssertEqual(restored.speakerDiarization, mode)
+            XCTAssertEqual(restored.quietAudioBoost, .systemAudioOnly)
+            XCTAssertEqual(restored.microphoneMode, .off)
+        }
+    }
+
+    func testAudioOptionsAreLocalized() {
         let keys = [
+            "Speaker diarization", "Speaker",
+            "Sortformer labels up to four speakers per input. Numbers are independent. Restart capture after changes.",
+            "Enable microphone input separately to label its speakers.",
+            "Install Sortformer in Models and restart capture.",
+            "Speaker labels unavailable. Transcription continues.",
+            "Low memory. Speaker labels paused until restart.",
             "Quiet audio boost", "Apply to", "Off", "Microphone only", "System audio only", "Both",
             "Boosts quiet sounds for transcription only. Background noise may also increase. Restart capture after changes."
         ]
@@ -205,6 +228,23 @@ final class OSTTests: XCTestCase {
         XCTAssertEqual(model.overlayState.segments.count, 20)
         XCTAssertEqual(model.overlayState.segments.first?.sourceText, "Sentence 0.")
         XCTAssertEqual(model.overlayState.segments.first?.translatedText, "Translation 0.")
+    }
+
+    @MainActor
+    func testLateLabelsSeparateRowsWithoutReplacingTranslationOrPreview() {
+        let state = OverlayState()
+        let first = TranscriptSegment(startTime: .zero, language: .english, sourceText: "Hello",
+                                      translatedText: "First", isFinal: true)
+        let second = TranscriptSegment(startTime: .seconds(1), language: .english, sourceText: "Hi",
+                                       translatedText: "Second", isFinal: true)
+        let preview = TranscriptSegment(startTime: .seconds(2), language: .english, sourceText: "Next", isFinal: false)
+        state.segments = [first, second, preview]
+        XCTAssertEqual(state.groupedSegments.count, 2)
+        state.segments[1].speakerNumber = 2
+        state.segments[0].speakerNumber = 1
+        XCTAssertEqual(state.groupedSegments.map(\.id), [first.id, second.id, preview.id])
+        XCTAssertEqual(state.groupedSegments.map(\.translatedText), ["First", "Second", nil])
+        XCTAssertEqual(state.groupedSegments.map(\.speakerNumber), [1, 2, nil])
     }
 
     @MainActor

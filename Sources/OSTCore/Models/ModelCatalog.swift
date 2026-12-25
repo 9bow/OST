@@ -3,11 +3,13 @@ import Foundation
 public enum ModelAdapterID: String, Codable, CaseIterable, Sendable {
     case qwen3ASR
     case qwen3Translation
+    case sortformer
 }
 
 public enum ModelTask: String, Codable, Sendable {
     case transcription
     case translation
+    case diarization
 }
 
 public struct ModelCapabilities: Codable, Equatable, Sendable {

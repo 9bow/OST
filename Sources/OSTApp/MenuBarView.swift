@@ -8,6 +8,7 @@ struct MenuBarView: View {
     var body: some View {
         Group {
             Label(statusLabel, systemImage: statusImage)
+            if let notice = model.speakerNotice { Text(t(notice)) }
             if let language = model.overlayState.detectedLanguage {
                 Text("\(t("Detected:")) \(AppCopy.languageName(language, displayLanguage: model.preferences.appDisplayLanguage))")
             }

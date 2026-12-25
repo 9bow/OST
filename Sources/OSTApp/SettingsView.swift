@@ -153,16 +153,32 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Section(t("Quiet audio boost")) {
-                Picker(t("Apply to"), selection: quietAudioBoostBinding) {
-                    Text(t("Off")).tag(QuietAudioBoost.off)
-                    Text(t("Microphone only")).tag(QuietAudioBoost.microphoneOnly)
-                    Text(t("System audio only")).tag(QuietAudioBoost.systemAudioOnly)
-                    Text(t("Both")).tag(QuietAudioBoost.both)
-                }
-                .accessibilityIdentifier("quietAudioBoost")
+                audioInputPicker(quietAudioBoostBinding, id: "quietAudioBoost")
                 Text(t("Boosts quiet sounds for transcription only. Background noise may also increase. Restart capture after changes."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            Section(t("Speaker diarization")) {
+                audioInputPicker(Binding(
+                    get: { model.preferences.speakerDiarization },
+                    set: { model.preferences.speakerDiarization = $0 }
+                ), id: "speakerDiarization")
+                Text(t("Sortformer labels up to four speakers per input. Numbers are independent. Restart capture after changes."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if model.preferences.speakerDiarization.applies(to: .microphone),
+                   !model.preferences.microphoneMode.isEnabled {
+                    Text(t("Enable microphone input separately to label its speakers."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if model.preferences.speakerDiarization != .off,
+                   let descriptor = model.modelCatalog.models.first(where: { $0.adapter == .sortformer }),
+                   model.installedDirectory(for: descriptor) == nil {
+                    Button(t("Install Sortformer in Models and restart capture.")) {
+                        model.selectedSettingsTab = .models
+                    }
+                }
             }
             Section(t("Endpoint detection (EPD)")) {
                 LabeledContent(t("Silence interval")) {
@@ -272,6 +288,9 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
+                    if descriptor.adapter == .sortformer {
+                        Text("Sortformer (\(t("Speaker diarization")))").font(.headline)
+                    }
                     Text(descriptor.id).font(.headline)
                     Text("\(descriptor.quantization) · \(descriptor.license.name) · \(bytes(descriptor.downloadBytes))")
                         .font(.caption)
@@ -722,6 +741,16 @@ struct SettingsView: View {
     }
     private var microphoneModeBinding: Binding<MicrophoneMode> {
         Binding(get: { model.preferences.microphoneMode }, set: { model.preferences.microphoneMode = $0 })
+    }
+
+    private func audioInputPicker(_ selection: Binding<AudioInputSelection>, id: String) -> some View {
+        Picker(t("Apply to"), selection: selection) {
+            Text(t("Off")).tag(AudioInputSelection.off)
+            Text(t("Microphone only")).tag(AudioInputSelection.microphoneOnly)
+            Text(t("System audio only")).tag(AudioInputSelection.systemAudioOnly)
+            Text(t("Both")).tag(AudioInputSelection.both)
+        }
+        .accessibilityIdentifier(id)
     }
 
     private var quietAudioBoostBinding: Binding<QuietAudioBoost> {

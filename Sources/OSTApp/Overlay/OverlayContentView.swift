@@ -108,6 +108,7 @@ struct OverlayContentView: View {
             microphoneColor: color(preferences.microphoneColor),
             microphoneEnabled: (state.microphoneMode ?? preferences.microphoneMode).isEnabled,
             microphoneLabel: t("Microphone"),
+            speakerLabel: t("Speaker"),
             liveAccessibilityLabel: t("Source transcript"),
             alignment: preferences.subtitleAlignment,
             showsPlaceholder: !state.isListening
@@ -126,6 +127,7 @@ struct OverlayContentView: View {
             microphoneColor: color(preferences.microphoneColor),
             microphoneEnabled: (state.microphoneMode ?? preferences.microphoneMode) == .transcriptionAndTranslation,
             microphoneLabel: t("Microphone"),
+            speakerLabel: t("Speaker"),
             liveAccessibilityLabel: t("Current translation preview"),
             alignment: preferences.subtitleAlignment,
             showsPlaceholder: !state.isListening
@@ -186,6 +188,7 @@ private struct LatestSubtitleView: View {
     let microphoneColor: Color
     let microphoneEnabled: Bool
     let microphoneLabel: String
+    let speakerLabel: String
     let liveAccessibilityLabel: String
     let alignment: SubtitleAlignment
     let showsPlaceholder: Bool
@@ -193,7 +196,8 @@ private struct LatestSubtitleView: View {
     var body: some View {
         let stableEntries = segments.compactMap { segment -> SubtitleEntry? in
             guard segment.isFinal, let text = track.text(from: segment) else { return nil }
-            return SubtitleEntry(id: segment.id, source: segment.audioSource, text: text)
+            let prefix = segment.speakerNumber.map { "[\(speakerLabel) \($0)] " } ?? ""
+            return SubtitleEntry(id: segment.id, source: segment.audioSource, text: prefix + text)
         }
         let liveEntries = segments.filter { !$0.isFinal && track.text(from: $0) != nil }
         VStack(alignment: alignment.horizontalAlignment, spacing: OverlaySizing.rowSpacing) {

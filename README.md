@@ -38,9 +38,9 @@ Internet access is used only when the user chooses to download an MLX model. The
 - macOS 26.0 or later
 - Apple Silicon
 
-## Install 0.3.7
+## Install 0.3.8
 
-Download `OST-0.3.7-macos-arm64.zip` from the [v0.3.7 release](https://github.com/9bow/OST/releases/tag/v0.3.7), extract it, and move `OST.app` to Applications.
+Download `OST-0.3.8-macos-arm64.zip` from the [v0.3.8 release](https://github.com/9bow/OST/releases/tag/v0.3.8), extract it, and move `OST.app` to Applications.
 
 The current binary is ad-hoc signed because a Developer ID certificate was not available in the release environment. If macOS quarantine reports that the app cannot be verified or is damaged, remove the quarantine attribute after confirming that you downloaded it from this repository:
 
@@ -48,10 +48,10 @@ The current binary is ad-hoc signed because a Developer ID certificate was not a
 xattr -dr com.apple.quarantine /Applications/OST.app
 ```
 
-The release ZIP SHA-256 is published by the release workflow and can be compared with:
+Download the ZIP and its .sha256 file to the same folder and verify the archive before opening it.
 
 ```bash
-shasum -a 256 OST-0.3.7-macos-arm64.zip
+shasum -a 256 -c OST-0.3.8-macos-arm64.zip.sha256
 ```
 
 ## Start transcribing
@@ -82,6 +82,12 @@ OST detects English, Chinese, Japanese, and Korean per confirmed utterance. When
 In **Settings > General > Quiet audio boost**, choose Off (default), Microphone only, System audio only, or Both. Restart capture to apply the change. Microphone capture must be enabled separately.
 
 OST automatically raises quiet audio for transcription on the selected inputs. Device volume stays unchanged. Background noise can also get louder.
+
+## Speaker diarization
+
+Download Sortformer in **Settings > Models**. In **General > Speaker diarization**, choose Off (default), Microphone only, System audio only, or Both. Enable the microphone separately and restart capture.
+
+OST estimates up to four speakers per input on device. Speaker numbers are independent for each input and reset on restart. Labels can appear a few seconds after the text, on both confirmed transcripts and translations. Overlapping or short turns may be unlabeled or misidentified. Low memory stops diarization for the session. Session files remain plain text without speaker numbers.
 
 ## Keyword boosting
 

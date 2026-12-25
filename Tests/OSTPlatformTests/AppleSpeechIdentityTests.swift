@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import OSTCore
 import Speech
@@ -12,6 +13,18 @@ import Testing
         .japanese,
         .korean,
     ])
+}
+
+@Test func timedSpeakerFramesAreExactlyContiguousForEightHours() {
+    // Exercise the same Double -> Duration conversion as PCMChunkStream.
+    for frame in 0..<1_440_000 {
+        let sample = frame * 320
+        let time = AppleSpeechProvider.inputTime(.seconds(Double(sample) / 16_000))
+        guard time.timescale == 16_000, time.value == Int64(sample) else {
+            Issue.record("Wrong sample position at frame \(frame)")
+            return
+        }
+    }
 }
 
 @Test func appleSpeechAudioReadFailureIsClassifiedSeparately() {

@@ -13,6 +13,7 @@ public enum DisplaySegmentGrouper {
                   previous.isFinal,
                   previous.audioSource == segment.audioSource,
                   previous.language == segment.language,
+                  previous.speakerNumber == segment.speakerNumber,
                   !hasTerminalPunctuation(previous.sourceText),
                   joined(previous.sourceText, segment.sourceText).count <= maximumCharacters,
                   duration(from: previous, through: segment) <= maximumDuration else {

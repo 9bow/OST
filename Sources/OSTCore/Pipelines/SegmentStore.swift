@@ -2,6 +2,7 @@ import Foundation
 
 public actor SegmentStore {
     private static let historyLimit = 1_000
+    private var timelines: [AudioSource: SpeakerTimeline] = [:]
     private var finalized: [TranscriptSegment] = []
     private var volatile: [AudioSource: TranscriptSegment] = [:]
 
@@ -17,12 +18,21 @@ public actor SegmentStore {
         let source = segment.audioSource
 
         if segment.isFinal {
+            if let timeline = timelines[source] {
+                segment.speakerNumber = timeline.speaker(for: segment)
+            }
             if let preview = volatile[source], preview.id == segment.id {
                 segment = preservingTranslation(from: preview, in: segment)
                 volatile[source] = nil
             }
             if let index = finalized.lastIndex(where: { $0.id == segment.id }) {
-                finalized[index] = preservingTranslation(from: finalized[index], in: segment)
+                // A text correction can outlive the short speaker history.
+                let original = finalized[index]
+                if segment.speakerNumber == nil, original.audioSource == source,
+                   original.startTime == segment.startTime, original.endTime == segment.endTime {
+                    segment.speakerNumber = original.speakerNumber
+                }
+                finalized[index] = preservingTranslation(from: original, in: segment)
             } else if let lastIndex = duplicateIndex(for: segment) {
                 finalized[lastIndex] = preservingTranslation(from: finalized[lastIndex], in: segment)
             } else {
@@ -74,7 +84,23 @@ public actor SegmentStore {
         return Array(finalizedTail) + previews
     }
 
+    /// A late speaker decision updates existing rows without submitting text again.
+    public func applySpeakers(_ window: SpeakerWindow) -> [TranscriptSegment]? {
+        timelines[window.source, default: SpeakerTimeline()].append(window)
+        var changed = false
+        for index in finalized.indices where finalized[index].audioSource == window.source {
+            let segment = finalized[index]
+            guard segment.speakerNumber == nil, let end = segment.endTime,
+                  end > window.start, window.covers(through: end),
+                  let speaker = timelines[window.source]?.speaker(for: segment) else { continue }
+            finalized[index].speakerNumber = speaker
+            changed = true
+        }
+        return changed ? visibleSegments(limit: .max) : nil
+    }
+
     public func clear() {
+        timelines.removeAll()
         finalized.removeAll(keepingCapacity: false)
         volatile.removeAll(keepingCapacity: false)
     }
@@ -97,11 +123,20 @@ public actor SegmentStore {
     private func duplicateIndex(for segment: TranscriptSegment) -> Int? {
         guard let index = finalized.lastIndex(where: { $0.audioSource == segment.audioSource }) else { return nil }
         let previous = finalized[index]
-        // Consecutive sentences can share a boundary without sharing any audio.
-        let overlaps = previous.startTime == segment.startTime
-            || previous.startTime < (segment.endTime ?? segment.startTime)
-                && segment.startTime < (previous.endTime ?? previous.startTime)
-        guard overlaps, previous.language == segment.language,
+        if let first = previous.speakerNumber, let next = segment.speakerNumber, first != next { return nil }
+        // Different speakers can give the same reply before their labels arrive.
+        // Apply the same half-overlap rule as Speech to fully timed phrases.
+        if previous.startTime != segment.startTime {
+            if let a = previous.endTime, let b = segment.endTime {
+                let overlap = min(a, b) - max(previous.startTime, segment.startTime)
+                let shorter = min(a - previous.startTime, b - segment.startTime)
+                guard overlap > .zero, overlap >= shorter / 2 else { return nil }
+            } else {
+                guard previous.startTime < (segment.endTime ?? segment.startTime),
+                      segment.startTime < (previous.endTime ?? previous.startTime) else { return nil }
+            }
+        }
+        guard previous.language == segment.language,
               normalized(previous.sourceText) == normalized(segment.sourceText) else { return nil }
         return index
     }

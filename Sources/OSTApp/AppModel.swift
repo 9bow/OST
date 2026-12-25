@@ -37,6 +37,8 @@ final class AppModel: ObservableObject {
     private var startup: Task<Void, Error>?
     private var endingSession = false
     private var sessionID = UUID()
+    private var diarization: SortformerSession?
+    @Published private(set) var speakerNotice: String?
     private var transcriptionTask: Task<Void, Never>?
     private var microphoneTranscriptionTask: Task<Void, Never>?
     private var translationUpdatesTask: Task<Void, Never>?
@@ -96,6 +98,7 @@ final class AppModel: ObservableObject {
     }
 
     isolated deinit {
+        diarization?.cancel()
         transcriptionTask?.cancel()
         microphoneTranscriptionTask?.cancel()
         translationUpdatesTask?.cancel()
@@ -158,6 +161,7 @@ final class AppModel: ObservableObject {
         try Task.checkCancellation()
         let microphoneMode = preferences.microphoneMode
         let boost = preferences.quietAudioBoost
+        let speakers = preferences.speakerDiarization
         overlayState.microphoneMode = microphoneMode
         overlayCoordinator.applyPreferences()
         let microphoneAudio = microphoneMode.isEnabled
@@ -189,6 +193,7 @@ final class AppModel: ObservableObject {
         try await transition(to: .running)
         overlayState.statusText = captureStatusText
 
+        startDiarization(speakers, microphoneEnabled: microphoneAudio != nil)
         transcriptionTask = consumeTranscripts(provider: provider, audio: audio, source: .systemAudio)
         if let microphoneAudio, let microphoneTranscriptionProvider {
             microphoneTranscriptionTask = consumeTranscripts(
@@ -216,6 +221,9 @@ final class AppModel: ObservableObject {
         await microphoneTranscriptionProvider?.finish()
         await transcriptionTask?.value
         await microphoneTranscriptionTask?.value
+        await diarization?.finish()
+        diarization = nil
+        speakerNotice = nil
         transcriptionTask = nil
         microphoneTranscriptionTask = nil
         activeTranscriptionProvider = nil
@@ -308,14 +316,50 @@ final class AppModel: ObservableObject {
         openSettings(tab: .models)
     }
 
+    private func startDiarization(_ selection: AudioInputSelection, microphoneEnabled: Bool) {
+        speakerNotice = nil
+        guard selection.applies(to: .systemAudio) || (microphoneEnabled && selection.applies(to: .microphone)) else {
+            return
+        }
+        guard let model = modelCatalog.models.first(where: { $0.adapter == .sortformer }),
+              let directory = installedDirectory(for: model) else {
+            speakerNotice = "Install Sortformer in Models and restart capture."
+            return
+        }
+        let session = sessionID
+        diarization = SortformerSession(
+            directory: directory, selection: selection,
+            onWindow: { [weak self] window in
+                await self?.applySpeakers(window, session: session)
+            },
+            onFailure: { [weak self] in
+                await self?.diarizationFailed(session: session)
+            }
+        )
+    }
+
+    private func applySpeakers(_ window: SpeakerWindow, session: UUID) async {
+        guard sessionID == session, diarization != nil, !Task.isCancelled else { return }
+        if let segments = await segmentStore.applySpeakers(window), sessionID == session, !Task.isCancelled {
+            overlayState.segments = segments
+        }
+    }
+
+    private func diarizationFailed(session: UUID) {
+        guard sessionID == session, diarization != nil else { return }
+        diarization = nil
+        speakerNotice = "Speaker labels unavailable. Transcription continues."
+    }
+
     private func consumeTranscripts(
         provider: any TranscriptionProvider,
         audio: AsyncStream<PCMChunk>,
         source: AudioSource
     ) -> Task<Void, Never> {
-        Task { [weak self] in
+        let speakerAudio = diarization?.sink(for: source)
+        return Task { [weak self] in
             do {
-                let events = await provider.transcribe(audio)
+                let events = await provider.transcribe(audio, speakerAudio: speakerAudio)
                 for try await event in events {
                     guard !Task.isCancelled, let self else { break }
                     if case .segment(var segment) = event {
@@ -618,6 +662,10 @@ final class AppModel: ObservableObject {
         } catch {
             captureState = .failed(failure)
         }
+        diarization?.cancel()
+        await diarization?.finish()
+        diarization = nil
+        speakerNotice = nil
         transcriptionTask?.cancel()
         transcriptionTask = nil
         microphoneTranscriptionTask?.cancel()
@@ -643,6 +691,12 @@ final class AppModel: ObservableObject {
 
     private func handleMemoryPressure(_ level: MemoryPressureLevel) async {
         guard !endingSession else { return }
+        if let diarization {
+            diarization.cancel()
+            speakerNotice = "Low memory. Speaker labels paused until restart."
+            await diarization.finish()
+            if self.diarization === diarization { self.diarization = nil }
+        }
         let action = MemoryPressureRecoveryPolicy.action(
             level: level,
             captureIsActive: captureIsActive,

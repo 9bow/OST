@@ -135,7 +135,9 @@ public actor AppleSpeechProvider: TranscriptionProvider {
         try await analyzer?.prepareToAnalyze(in: compatible)
     }
 
-    public func transcribe(_ audio: AsyncStream<PCMChunk>) -> AsyncThrowingStream<TranscriptEvent, Error> {
+    public func transcribe(
+        _ audio: AsyncStream<PCMChunk>, speakerAudio: SpeakerAudioSink? = nil
+    ) -> AsyncThrowingStream<TranscriptEvent, Error> {
         guard let analyzer, let transcriber, let language else {
             return AsyncThrowingStream { $0.finish(throwing: AppleSpeechProviderError.notPrepared) }
         }
@@ -170,7 +172,8 @@ public actor AppleSpeechProvider: TranscriptionProvider {
                     }
                 }
                 do {
-                    let input = try await self.analyzerInput(from: chunk)
+                    let input = try await self.analyzerInput(from: chunk, timed: speakerAudio != nil)
+                    speakerAudio?(chunk)
                     inputPair.continuation.yield(input)
                 } catch {
                     outputPair.continuation.finish(throwing: error)
@@ -194,7 +197,8 @@ public actor AppleSpeechProvider: TranscriptionProvider {
                         sourceText: String(result.text.characters),
                         isFinal: result.isFinal
                     )
-                    let events = await self?.observe(rawSegment) ?? [.segment(rawSegment)]
+                    let timings = speakerAudio == nil ? [] : Self.timings(in: result.text)
+                    let events = await self?.observe(rawSegment, timings: timings) ?? [.segment(rawSegment)]
                     for event in events {
                         await outputPair.continuation.emit(event)
                     }
@@ -259,7 +263,7 @@ public actor AppleSpeechProvider: TranscriptionProvider {
         self.reservedLocale = nil
     }
 
-    private func analyzerInput(from chunk: PCMChunk) throws -> AnalyzerInput {
+    private func analyzerInput(from chunk: PCMChunk, timed: Bool) throws -> AnalyzerInput {
         guard let sourceFormat, let analyzerFormat else {
             throw AppleSpeechProviderError.notPrepared
         }
@@ -279,8 +283,13 @@ public actor AppleSpeechProvider: TranscriptionProvider {
             }
         }
 
+        // Keep Speech and Sortformer on the capture clock, including dropped frames.
+        func input(_ buffer: AVAudioPCMBuffer) -> AnalyzerInput {
+            guard timed else { return AnalyzerInput(buffer: buffer) }
+            return AnalyzerInput(buffer: buffer, bufferStartTime: Self.inputTime(chunk.startTime))
+        }
         guard let converter = inputConverter else {
-            return AnalyzerInput(buffer: sourceBuffer)
+            return input(sourceBuffer)
         }
         let ratio = analyzerFormat.sampleRate / sourceFormat.sampleRate
         guard let destination = AVAudioPCMBuffer(
@@ -302,7 +311,14 @@ public actor AppleSpeechProvider: TranscriptionProvider {
         guard status != .error else {
             throw conversionError ?? AppleSpeechProviderError.incompatibleAudioFormat
         }
-        return AnalyzerInput(buffer: destination)
+        return input(destination)
+    }
+
+    static func inputTime(_ start: Duration) -> CMTime {
+        // Rounding through CMTime(seconds:) can put a frame one sample before
+        // the previous buffer ends. Speech rejects the entire sequence on overlap.
+        let samples = (start / .seconds(1) * 16_000).rounded()
+        return CMTime(value: Int64(samples), timescale: 16_000)
     }
 
     static func mapAnalysisError(_ error: Error) -> Error {
@@ -318,8 +334,25 @@ public actor AppleSpeechProvider: TranscriptionProvider {
         endpointSilenceSeconds
     }
 
-    private func observe(_ segment: TranscriptSegment) -> [TranscriptEvent] {
-        sentenceSegmenter.events(for: segment)
+    static func timings(in text: AttributedString) -> [SpeechTextTiming] {
+        var offset = 0
+        var timings: [SpeechTextTiming] = []
+        for run in text.runs {
+            let end = offset + text[run.range].characters.count
+            defer { offset = end }
+            guard let range = run.audioTimeRange,
+                  range.start.seconds.isFinite, range.end.seconds.isFinite,
+                  range.start < range.end else { continue }
+            timings.append(SpeechTextTiming(
+                characters: offset..<end,
+                audio: Duration.seconds(range.start.seconds)..<Duration.seconds(range.end.seconds)
+            ))
+        }
+        return timings
+    }
+
+    private func observe(_ segment: TranscriptSegment, timings: [SpeechTextTiming]) -> [TranscriptEvent] {
+        sentenceSegmenter.events(for: segment, timings: timings)
     }
 
     private func finalizeCurrentSegment(at endTime: Duration) -> TranscriptSegment? {

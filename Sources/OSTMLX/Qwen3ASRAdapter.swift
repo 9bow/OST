@@ -106,7 +106,9 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
         self.configuration = configuration
     }
 
-    public func transcribe(_ audio: AsyncStream<PCMChunk>) -> AsyncThrowingStream<TranscriptEvent, Error> {
+    public func transcribe(
+        _ audio: AsyncStream<PCMChunk>, speakerAudio: SpeakerAudioSink? = nil
+    ) -> AsyncThrowingStream<TranscriptEvent, Error> {
         guard model != nil, configuration != nil else {
             return AsyncThrowingStream { $0.finish(throwing: Qwen3ASRAdapterError.modelNotPrepared) }
         }
@@ -114,7 +116,7 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
         let (stream, continuation) = AsyncThrowingStream<TranscriptEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(32))
         let task = Task { [weak self] in
             guard let self else { continuation.finish(); return }
-            await self.run(audio: audio, continuation: continuation)
+            await self.run(audio: audio, speakerAudio: speakerAudio, continuation: continuation)
         }
         runTask = task
         continuation.onTermination = { _ in task.cancel() }
@@ -138,6 +140,7 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
 
     private func run(
         audio: AsyncStream<PCMChunk>,
+        speakerAudio: SpeakerAudioSink?,
         continuation: AsyncThrowingStream<TranscriptEvent, Error>.Continuation
     ) async {
         guard let model, let configuration else {
@@ -154,6 +157,7 @@ public actor Qwen3ASRAdapter: TranscriptionProvider {
         do {
             for await chunk in audio {
                 try Task.checkCancellation()
+                speakerAudio?(chunk)
                 if silenceDetector.observe(chunk.samples) {
                     await continuation.emit(.silence)
                 }

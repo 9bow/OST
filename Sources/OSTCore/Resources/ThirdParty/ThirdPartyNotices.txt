@@ -9,6 +9,12 @@ MODEL ARTIFACTS — Apache License 2.0
 - mlx-community/Qwen3-0.6B-4bit
 - mlx-community/Qwen3-1.7B-4bit
 
+NVIDIA OPEN MODEL LICENSE
+- mlx-community/diar_streaming_sortformer_4spk-v2.1-fp16
+  MLX conversion of nvidia/diar_streaming_sortformer_4spk-v2.1
+  Licensed by NVIDIA Corporation under the NVIDIA Open Model License
+  See NVIDIA-Open-Model.txt.
+
 APACHE LICENSE 2.0 PACKAGES
 - swift-huggingface 0.9.0
 - swift-jinja 2.3.6

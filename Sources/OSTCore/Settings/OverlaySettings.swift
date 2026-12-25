@@ -48,7 +48,9 @@ public enum MicrophoneMode: String, Codable, CaseIterable, Sendable {
     }
 }
 
-public enum QuietAudioBoost: String, Codable, CaseIterable, Sendable {
+public typealias QuietAudioBoost = AudioInputSelection
+
+public enum AudioInputSelection: String, Codable, CaseIterable, Sendable {
     case off
     case microphoneOnly
     case systemAudioOnly
@@ -107,6 +109,7 @@ public struct PreferencesSnapshot: Codable, Sendable, Equatable {
     public var transcriptionVocabulary: String
     public var microphoneMode: MicrophoneMode
     public var quietAudioBoost: QuietAudioBoost
+    public var speakerDiarization: AudioInputSelection
     public var microphoneColor: RGBAColor
     public var overlayLayout: OverlayLayout
     public var subtitleDisplayMode: SubtitleDisplayMode
@@ -139,6 +142,7 @@ public struct PreferencesSnapshot: Codable, Sendable, Equatable {
         transcriptionVocabulary: String = "",
         microphoneMode: MicrophoneMode = .off,
         quietAudioBoost: QuietAudioBoost = .off,
+        speakerDiarization: AudioInputSelection = .off,
         microphoneColor: RGBAColor = RGBAColor(red: 0.35, green: 0.85, blue: 1),
         overlayLayout: OverlayLayout = .combined,
         subtitleDisplayMode: SubtitleDisplayMode = .both,
@@ -170,6 +174,7 @@ public struct PreferencesSnapshot: Codable, Sendable, Equatable {
         self.transcriptionVocabulary = String(transcriptionVocabulary.prefix(TranscriptionVocabulary.maximumCharacters))
         self.microphoneMode = microphoneMode
         self.quietAudioBoost = quietAudioBoost
+        self.speakerDiarization = speakerDiarization
         self.microphoneColor = microphoneColor
         self.overlayLayout = overlayLayout
         self.subtitleDisplayMode = subtitleDisplayMode
@@ -203,6 +208,7 @@ public struct PreferencesSnapshot: Codable, Sendable, Equatable {
         case transcriptionVocabulary
         case microphoneMode
         case quietAudioBoost
+        case speakerDiarization
         case microphoneColor
         case overlayLayout
         case subtitleDisplayMode
@@ -240,6 +246,7 @@ public struct PreferencesSnapshot: Codable, Sendable, Equatable {
             transcriptionVocabulary: try values.decodeIfPresent(String.self, forKey: .transcriptionVocabulary) ?? "",
             microphoneMode: try values.decodeIfPresent(MicrophoneMode.self, forKey: .microphoneMode) ?? .off,
             quietAudioBoost: try values.decodeIfPresent(QuietAudioBoost.self, forKey: .quietAudioBoost) ?? .off,
+            speakerDiarization: try values.decodeIfPresent(AudioInputSelection.self, forKey: .speakerDiarization) ?? .off,
             microphoneColor: try values.decodeIfPresent(RGBAColor.self, forKey: .microphoneColor) ?? RGBAColor(red: 0.35, green: 0.85, blue: 1),
             overlayLayout: try values.decodeIfPresent(OverlayLayout.self, forKey: .overlayLayout) ?? .combined,
             subtitleDisplayMode: try values.decodeIfPresent(SubtitleDisplayMode.self, forKey: .subtitleDisplayMode) ?? .both,

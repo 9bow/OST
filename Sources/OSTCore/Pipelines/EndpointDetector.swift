@@ -66,9 +66,20 @@ public struct EndpointDetector: Sendable {
     }
 }
 
+public struct SpeechTextTiming: Sendable {
+    let characters: Range<Int>
+    let audio: Range<Duration>
+
+    public init(characters: Range<Int>, audio: Range<Duration>) {
+        self.characters = characters
+        self.audio = audio
+    }
+}
+
 public struct ProgressiveSentenceSegmenter: Sendable {
     private var activeRawID: UUID?
     private var pending: TranscriptSegment?
+    private var pendingHasTiming = false
     private var committed: [(segment: TranscriptSegment, endOffset: Int)] = []
     private var skippedCharacters = 0
     private var latestCharacterCount = 0
@@ -79,7 +90,9 @@ public struct ProgressiveSentenceSegmenter: Sendable {
         events(for: raw).compactMap(\.segment)
     }
 
-    public mutating func events(for raw: TranscriptSegment) -> [TranscriptEvent] {
+    public mutating func events(
+        for raw: TranscriptSegment, timings: [SpeechTextTiming] = []
+    ) -> [TranscriptEvent] {
         var output: [TranscriptEvent] = []
         if activeRawID != raw.id {
             if let previous = finalize(at: raw.startTime) {
@@ -114,6 +127,10 @@ public struct ProgressiveSentenceSegmenter: Sendable {
             committed[index].endOffset = offset
             if previous != sentence {
                 committed[index].segment.sourceText = String(sentence)
+                if let audio = Self.audioRange(for: (offset - sentence.count)..<offset, in: timings) {
+                    committed[index].segment.startTime = audio.lowerBound
+                    committed[index].segment.endTime = audio.upperBound
+                }
                 output.append(.segment(committed[index].segment))
             }
         }
@@ -126,10 +143,14 @@ public struct ProgressiveSentenceSegmenter: Sendable {
         }
         for (index, sentence) in sentences.enumerated() {
             let final = raw.isFinal || index < sentences.count - 1
+            let startOffset = offset + rest.prefix(while: \.isWhitespace).count
+            let range = startOffset..<(startOffset + sentence.count)
+            // A single Speech result can contain sentences from different speakers.
+            let audio = Self.audioRange(for: range, in: timings)
             let segment = TranscriptSegment(
                 id: pending?.id ?? UUID(),
-                startTime: pending?.startTime ?? committed.last?.segment.endTime ?? raw.startTime,
-                endTime: raw.endTime,
+                startTime: audio?.lowerBound ?? pending?.startTime ?? committed.last?.segment.endTime ?? raw.startTime,
+                endTime: audio?.upperBound ?? raw.endTime,
                 language: raw.language,
                 sourceText: String(sentence),
                 isFinal: final,
@@ -137,11 +158,12 @@ public struct ProgressiveSentenceSegmenter: Sendable {
             )
             output.append(.segment(segment))
             if final {
-                offset += rest.prefix(while: \.isWhitespace).count + sentence.count
+                offset = range.upperBound
                 rest = rest.drop(while: \.isWhitespace).dropFirst(sentence.count)
                 commit(segment, endOffset: offset)
             } else {
                 pending = segment
+                pendingHasTiming = audio != nil
             }
         }
         if raw.isFinal { reset() }
@@ -151,7 +173,7 @@ public struct ProgressiveSentenceSegmenter: Sendable {
     public mutating func finalize(at endTime: Duration) -> TranscriptSegment? {
         guard var segment = pending else { return nil }
         segment.isFinal = true
-        segment.endTime = endTime
+        if !pendingHasTiming { segment.endTime = endTime }
         commit(segment, endOffset: latestCharacterCount)
         return segment
     }
@@ -165,6 +187,13 @@ public struct ProgressiveSentenceSegmenter: Sendable {
         // Keep a short correction window even if the provider never resets its raw ID.
         if committed.count == 4 { skippedCharacters = committed.removeFirst().endOffset }
         committed.append((segment, endOffset))
+    }
+
+    private static func audioRange(for range: Range<Int>, in timings: [SpeechTextTiming]) -> Range<Duration>? {
+        guard let first = timings.first(where: { $0.characters.overlaps(range) }),
+              let last = timings.last(where: { $0.characters.overlaps(range) }),
+              first.audio.lowerBound < last.audio.upperBound else { return nil }
+        return first.audio.lowerBound..<last.audio.upperBound
     }
 
     private static func sentences(in text: String) -> [Substring] {
