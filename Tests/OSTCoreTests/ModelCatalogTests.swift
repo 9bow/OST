@@ -30,14 +30,16 @@ import Testing
     }
 }
 
-@Test func manifestRejectsAChangedFileHash() throws {
+@Test(arguments: ["not-a-sha", String(repeating: "A", count: 64),
+                  String(repeating: "0", count: 63) + "\u{ff10}", String(repeating: "b", count: 63) + "c\u{301}"])
+func manifestRejectsInvalidFileHashes(_ hash: String) throws {
     let catalog = try ModelCatalog.bundled()
     let original = catalog.models[0]
     var files = original.files
     files[0] = ModelFileDescriptor(
         path: files[0].path,
         bytes: files[0].bytes,
-        sha256: "not-a-sha"
+        sha256: hash
     )
     let changed = ModelDescriptor(
         id: original.id,

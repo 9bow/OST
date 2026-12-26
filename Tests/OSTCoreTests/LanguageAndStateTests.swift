@@ -124,6 +124,29 @@ private actor LimitedTranscriptionProvider: TranscriptionProvider {
     #expect(visible.contains(clamped))
 }
 
+@Test func overlayRestoresToTheScreenContainingMostOfTheWindow() {
+    let left = CGRect(x: -1280, y: 0, width: 1280, height: 800)
+    let right = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let stored = CGRect(x: -64, y: 50, width: 720, height: 210)
+    for screens in [[left, right], [right, left]] {
+        let frame = OverlayFrameRestorer.restoredFrame(
+            stored: stored, visibleFrames: screens, primaryVisibleFrame: left
+        )
+        #expect(frame == CGRect(x: 0, y: 50, width: 720, height: 210))
+    }
+}
+
+@Test func overlayResetKeepsATallWindowInsideASmallDisplay() {
+    let screen = CGRect(x: -640, y: -50, width: 640, height: 400)
+    let frame = OverlayFrameRestorer.restoredFrame(
+        stored: nil, visibleFrames: [], primaryVisibleFrame: screen,
+        defaultSize: CGSize(width: 720, height: 360)
+    )
+    #expect(screen.contains(frame))
+    #expect(frame.midX == screen.midX)
+    #expect(frame.height == 360)
+}
+
 @Test func preferenceRangesAreClamped() {
     let preferences = PreferencesSnapshot(
         sourceFontSize: 2,

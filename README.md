@@ -38,9 +38,9 @@ Internet access is used only when the user chooses to download an MLX model. The
 - macOS 26.0 or later
 - Apple Silicon
 
-## Install 0.3.8
+## Install 0.3.9
 
-Download `OST-0.3.8-macos-arm64.zip` from the [v0.3.8 release](https://github.com/9bow/OST/releases/tag/v0.3.8), extract it, and move `OST.app` to Applications.
+Download `OST-0.3.9-macos-arm64.zip` from the [v0.3.9 release](https://github.com/9bow/OST/releases/tag/v0.3.9), extract it, and move `OST.app` to Applications.
 
 The current binary is ad-hoc signed because a Developer ID certificate was not available in the release environment. If macOS quarantine reports that the app cannot be verified or is damaged, remove the quarantine attribute after confirming that you downloaded it from this repository:
 
@@ -51,7 +51,7 @@ xattr -dr com.apple.quarantine /Applications/OST.app
 Download the ZIP and its .sha256 file to the same folder and verify the archive before opening it.
 
 ```bash
-shasum -a 256 -c OST-0.3.8-macos-arm64.zip.sha256
+shasum -a 256 -c OST-0.3.9-macos-arm64.zip.sha256
 ```
 
 ## Start transcribing
@@ -94,6 +94,12 @@ OST estimates up to four speakers per input on device. Speaker numbers are indep
 Keyword boosting gives Qwen3 ASR preferred spellings for spoken terms. In Settings > Models, select Qwen3 ASR as the transcription provider. Under Keyword boosting, enter one short term per line. Restart capture after changes. Clear the list to disable the hints.
 
 OST stores up to 4,000 characters locally and uses the first 100 unique terms. Qwen3 ASR uses these hints for confirmed transcripts. Live previews and Apple Speech do not use them. Hints do not guarantee recognition or force text replacements.
+
+## Overlay controls in the menu bar
+
+- **Reset overlay position and size** restores both combined and split windows. It keeps the current subtitles, visibility and lock state.
+- **Save Subtitles** saves the transcript, translation or both to one UTF-8 text file. It uses the latest 1,000 confirmed segments still in the overlay when you choose the command. Live previews are excluded. Wait for pending translations before saving. You can save after stopping capture, before starting the next session.
+- **Clear Subtitles** removes the current history and previews after confirmation. Capture and automatic session files continue. Save first if you want to keep a copy.
 
 ## Optional session files
 

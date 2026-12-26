@@ -70,6 +70,7 @@ public actor SegmentStore {
             volatile[source]?.translatedText = text
         } else if isFinal != false, let index = finalized.lastIndex(where: { $0.id == segmentID }) {
             finalized[index].translatedText = text
+            finalized[index].translationIsPreview = false
         }
         return visibleSegments(limit: limit)
     }
@@ -109,10 +110,12 @@ public actor SegmentStore {
         from existing: TranscriptSegment,
         in replacement: TranscriptSegment
     ) -> TranscriptSegment {
-        guard replacement.translatedText == nil, existing.language == replacement.language,
+        guard replacement.translatedText == nil, let translation = existing.translatedText,
+              existing.language == replacement.language,
               !replacement.isFinal || existing.sourceText == replacement.sourceText else { return replacement }
         var replacement = replacement
-        replacement.translatedText = existing.translatedText
+        replacement.translatedText = translation
+        replacement.translationIsPreview = !existing.isFinal || existing.translationIsPreview
         return replacement
     }
 

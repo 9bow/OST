@@ -109,30 +109,18 @@ final class OverlayCoordinator {
         case .combined:
             panels[.source]?.orderOut(nil)
             panels[.translation]?.orderOut(nil)
-            configure(
-                panel(for: .combined),
-                kind: .combined,
-                name: "OSTCombinedOverlay"
-            )
+            configure(panel(for: .combined), kind: .combined)
             panel(for: .combined).orderFrontRegardless()
         case .split:
             panels[.combined]?.orderOut(nil)
             if preferences.subtitleDisplayMode.showsSource {
-                configure(
-                    panel(for: .source),
-                    kind: .source,
-                    name: "OSTSourceOverlay"
-                )
+                configure(panel(for: .source), kind: .source)
                 panel(for: .source).orderFrontRegardless()
             } else {
                 panels[.source]?.orderOut(nil)
             }
             if preferences.subtitleDisplayMode.showsTranslation {
-                configure(
-                    panel(for: .translation),
-                    kind: .translation,
-                    name: "OSTTranslationOverlay"
-                )
+                configure(panel(for: .translation), kind: .translation)
                 panel(for: .translation).orderFrontRegardless()
             } else {
                 panels[.translation]?.orderOut(nil)
@@ -141,11 +129,15 @@ final class OverlayCoordinator {
     }
 
     func resetFrames() {
-        for name in ["OSTCombinedOverlay", "OSTSourceOverlay", "OSTTranslationOverlay"] {
-            UserDefaults.standard.removeObject(forKey: "NSWindow Frame \(name)")
+        // Keep the views hosting translation tasks alive, including hidden panels.
+        for kind in [OverlayPanelKind.combined, .source, .translation] {
+            let name = frameName(for: kind)
+            NSWindow.removeFrame(usingName: name)
+            guard let panel = panels[kind] else { continue }
+            panel.minSize = minimumSize(for: kind)
+            panel.setFrame(defaultFrame(for: kind), display: panel.isVisible)
+            panel.saveFrame(usingName: name)
         }
-        panels.values.forEach { $0.close() }
-        panels.removeAll()
         applyPreferences()
     }
 
@@ -180,11 +172,8 @@ final class OverlayCoordinator {
         return panel
     }
 
-    private func configure(
-        _ panel: SubtitlePanel,
-        kind: OverlayPanelKind,
-        name: String
-    ) {
+    private func configure(_ panel: SubtitlePanel, kind: OverlayPanelKind) {
+        let name = frameName(for: kind)
         let resizeToPreferred = appliedSizingSignatures[kind] != sizingSignature
         let minimumSize = minimumSize(for: kind)
         panel.minSize = minimumSize
@@ -235,27 +224,15 @@ final class OverlayCoordinator {
         guard let visible = NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame else {
             return NSRect(x: 100, y: 100, width: 720, height: 180)
         }
-        switch kind {
-        case .combined:
-            return OverlayFrameRestorer.restoredFrame(
-                stored: nil,
-                visibleFrames: [visible],
-                primaryVisibleFrame: visible,
-                defaultSize: preferredSize(for: .combined)
-            )
-        case .translation:
-            let size = preferredSize(for: .translation)
-            return NSRect(x: visible.midX - 360, y: visible.minY + 48, width: size.width, height: size.height)
-        case .source:
-            let sourceSize = preferredSize(for: .source)
-            let translationHeight = preferredSize(for: .translation).height
-            return NSRect(
-                x: visible.midX - 360,
-                y: visible.minY + 60 + translationHeight,
-                width: sourceSize.width,
-                height: sourceSize.height
-            )
+        var frame = OverlayFrameRestorer.restoredFrame(
+            stored: nil, visibleFrames: [visible], primaryVisibleFrame: visible,
+            defaultSize: preferredSize(for: kind)
+        )
+        if kind == .source, preferences.subtitleDisplayMode.showsTranslation {
+            frame.origin.y = min(frame.minY + preferredSize(for: .translation).height + 12,
+                                 visible.maxY - frame.height)
         }
+        return frame
     }
 
     private func preferredSize(for kind: OverlayPanelKind) -> NSSize {
@@ -302,12 +279,16 @@ final class OverlayCoordinator {
         }
     }
 
-    private func sizingDefaultsKey(for kind: OverlayPanelKind) -> String {
+    private func frameName(for kind: OverlayPanelKind) -> String {
         switch kind {
-        case .combined: "OSTCombinedOverlay.sizing.v3"
-        case .source: "OSTSourceOverlay.sizing.v3"
-        case .translation: "OSTTranslationOverlay.sizing.v3"
+        case .combined: "OSTCombinedOverlay"
+        case .source: "OSTSourceOverlay"
+        case .translation: "OSTTranslationOverlay"
         }
+    }
+
+    private func sizingDefaultsKey(for kind: OverlayPanelKind) -> String {
+        frameName(for: kind) + ".sizing.v3"
     }
 }
 

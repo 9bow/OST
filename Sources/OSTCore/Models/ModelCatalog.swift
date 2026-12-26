@@ -175,7 +175,7 @@ public struct ModelCatalog: Codable, Equatable, Sendable {
 
     private func isLowercaseHex(_ value: String, count: Int) -> Bool {
         value.count == count && value.allSatisfy { character in
-            character.isNumber || ("a"..."f").contains(character)
+            character.isASCII && character.isHexDigit && !character.isUppercase
         }
     }
 }

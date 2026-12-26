@@ -491,6 +491,11 @@ struct SettingsView: View {
                 Text(t("A session starts when capture starts and ends when capture stops. Confirmed transcripts and translations are saved as separate text files. This setting is off by default."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if model.captureState == .running {
+                    Text(t("Turning this off stops saving immediately. Enabling it or changing folders takes effect on the next capture."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 HStack {
                     Text(model.preferences.sessionLogDirectoryPath ?? t("No folder selected"))
                         .lineLimit(1)
@@ -674,13 +679,7 @@ struct SettingsView: View {
     private var sessionLoggingEnabledBinding: Binding<Bool> {
         Binding(
             get: { model.preferences.sessionLoggingEnabled },
-            set: { enabled in
-                if enabled, model.preferences.sessionLogDirectoryBookmark == nil {
-                    model.chooseSessionLogDirectory()
-                } else {
-                    model.preferences.sessionLoggingEnabled = enabled
-                }
-            }
+            set: { enabled in Task { await model.setSessionLoggingEnabled(enabled) } }
         )
     }
     private var targetBinding: Binding<SupportedLanguage> {

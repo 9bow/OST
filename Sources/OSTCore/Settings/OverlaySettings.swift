@@ -357,14 +357,21 @@ public enum OverlayFrameRestorer {
         defaultSize: CGSize = CGSize(width: 720, height: 180)
     ) -> CGRect {
         let screens = visibleFrames.isEmpty ? [primaryVisibleFrame] : visibleFrames
-        if let stored, let screen = screens.first(where: { $0.intersects(stored.insetBy(dx: 32, dy: 32)) }) {
-            return clamp(stored, to: screen)
+        if let stored {
+            func overlap(_ screen: CGRect) -> CGFloat {
+                let intersection = screen.intersection(stored)
+                return intersection.width * intersection.height
+            }
+            if let screen = screens.max(by: { overlap($0) < overlap($1) }),
+               screen.intersects(stored.insetBy(dx: 32, dy: 32)) {
+                return clamp(stored, to: screen)
+            }
         }
         let width = min(max(defaultSize.width, 320), primaryVisibleFrame.width * 0.9)
         let height = min(max(defaultSize.height, 96), primaryVisibleFrame.height)
         return CGRect(
             x: primaryVisibleFrame.midX - width / 2,
-            y: primaryVisibleFrame.minY + 48,
+            y: min(primaryVisibleFrame.minY + 48, primaryVisibleFrame.maxY - height),
             width: width,
             height: height
         )

@@ -24,6 +24,11 @@ public struct TranscriptSegment: Identifiable, Sendable, Equatable {
     public var language: SupportedLanguage
     public var sourceText: String
     public var translatedText: String?
+    // A final transcript can still be displaying its last live translation.
+    var translationIsPreview = false
+    public var confirmedTranslation: String? {
+        isFinal && !translationIsPreview ? translatedText : nil
+    }
     public var isFinal: Bool
     public var audioSource: AudioSource
     /// Session-local and independent for each input. Never sent to a translator.

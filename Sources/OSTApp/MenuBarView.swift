@@ -1,6 +1,7 @@
 import AppKit
 import OSTCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MenuBarView: View {
     @ObservedObject var model: AppModel
@@ -9,6 +10,13 @@ struct MenuBarView: View {
         Group {
             Label(statusLabel, systemImage: statusImage)
             if let notice = model.speakerNotice { Text(t(notice)) }
+            if let error = model.sessionLoggingError {
+                Button {
+                    model.openSettings(tab: .privacy)
+                } label: {
+                    Label(t(error), systemImage: "exclamationmark.triangle")
+                }
+            }
             if let language = model.overlayState.detectedLanguage {
                 Text("\(t("Detected:")) \(AppCopy.languageName(language, displayLanguage: model.preferences.appDisplayLanguage))")
             }
@@ -32,6 +40,10 @@ struct MenuBarView: View {
                 Button(t("Stop")) { Task { await model.stop() } }
                     .disabled(model.captureState == .stopping)
             }
+            Button(t("Restart Capture")) {
+                Task { await model.restartCapture() }
+            }
+            .disabled(model.captureState != .running)
 
             Picker(t("Input language"), selection: sourceModeBinding) {
                 Text(t("Automatic detection (MLX ASR)"))
@@ -67,17 +79,74 @@ struct MenuBarView: View {
             Button(model.preferences.overlayLocked ? t("Unlock Overlay") : t("Lock Overlay")) {
                 model.toggleOverlayLock()
             }
+            Button(t("Reset overlay position and size")) { model.resetOverlayFrames() }
+                .accessibilityIdentifier("resetOverlayFrames")
 
-            Button(t("Restart Capture")) {
-                Task { await model.restartCapture() }
+            Divider()
+
+            if model.subtitleAvailability.canSave && !model.isSavingSubtitles {
+                Menu(t("Save Subtitles")) {
+                    saveButton(t("Transcript and translation"), mode: .both)
+                    saveButton(t("Transcript only"), mode: .sourceOnly)
+                        .disabled(!model.subtitleAvailability.hasTranscript)
+                    saveButton(t("Translation only"), mode: .translationOnly)
+                        .disabled(!model.subtitleAvailability.hasTranslation)
+                }
+                .accessibilityIdentifier("saveSubtitles")
+            } else {
+                Text(t("Save Subtitles"))
+                    .accessibilityIdentifier("saveSubtitles")
             }
-            .disabled(model.captureState != .running)
+            Button(t("Clear Subtitles") + "...") {
+                Task { confirmClearSubtitles() }
+            }
+            .disabled(!model.subtitleAvailability.canClear)
+            .accessibilityIdentifier("clearSubtitles")
 
             Divider()
 
             Button(t("Settings…")) { model.openSettings() }
             Button(t("Quit")) { NSApplication.shared.terminate(nil) }
 
+        }
+    }
+
+    private func saveButton(_ title: String, mode: SubtitleDisplayMode) -> some View {
+        Button(title + "...") {
+            Task {
+                do {
+                    try await model.saveSubtitles(mode) { await chooseSubtitleFile(title) }
+                } catch {
+                    let alert = NSAlert()
+                    alert.messageText = t("Could not save subtitles.")
+                    alert.informativeText = t("Choose a writable location and a file that is not being used for session recording.")
+                    alert.runModal()
+                }
+            }
+        }
+    }
+
+    private func chooseSubtitleFile(_ title: String) async -> URL? {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSSavePanel()
+        panel.title = title
+        panel.message = t("Save up to 1,000 confirmed subtitles from the overlay. Live previews are excluded.")
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = "\(SessionLogWriter.fileTimestamp(.now))-subtitles.txt"
+        panel.level = .modalPanel
+        guard await panel.begin() == .OK else { return nil }
+        return panel.url
+    }
+
+    private func confirmClearSubtitles() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = t("Clear subtitles from the overlay?")
+        alert.informativeText = t("Unsaved subtitles will be lost. Capture and session files are unaffected.")
+        alert.addButton(withTitle: t("Cancel")).keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: t("Clear Subtitles")).hasDestructiveAction = true
+        if alert.runModal() == .alertSecondButtonReturn {
+            model.overlayState.clearSubtitles()
         }
     }
 

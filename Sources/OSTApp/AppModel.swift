@@ -15,6 +15,8 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var captureState: CaptureState = .idle
     @Published private(set) var overlayVisible = true
+    @Published private(set) var subtitleAvailability = SubtitleAvailability([])
+    @Published private(set) var isSavingSubtitles = false
     @Published private(set) var appleSpeechSupportedLanguages: Set<SupportedLanguage> = []
     @Published var selectedSettingsTab: SettingsTab = .general
     @Published private(set) var sessionLoggingError: String?
@@ -32,7 +34,7 @@ final class AppModel: ObservableObject {
     private let qwenTranslation = Qwen3TranslationAdapter()
     private let powerMonitor = PowerStateMonitor()
     private let overlayCoordinator: OverlayCoordinator
-    private let sessionLogWriter = SessionLogWriter()
+    private let sessionLogWriter: SessionLogWriter
 
     private var startup: Task<Void, Error>?
     private var endingSession = false
@@ -57,12 +59,14 @@ final class AppModel: ObservableObject {
 
     init(
         preferences: PreferencesStore = PreferencesStore(),
-        translationScheduler: TranslationScheduler = TranslationScheduler()
+        translationScheduler: TranslationScheduler = TranslationScheduler(),
+        sessionLogWriter: SessionLogWriter = SessionLogWriter()
     ) {
         let overlayState = OverlayState()
         let translationPackCoordinator = TranslationPackCoordinator()
         self.preferences = preferences
         self.translationScheduler = translationScheduler
+        self.sessionLogWriter = sessionLogWriter
         self.overlayState = overlayState
         modelDownloader = ModelDownloaderClient()
         self.translationPackCoordinator = translationPackCoordinator
@@ -83,6 +87,8 @@ final class AppModel: ObservableObject {
             self?.objectWillChange.send()
         }.store(in: &cancellables)
         // Subtitle windows already observe the history. Only forward menu changes.
+        overlayState.$visibleSegments.map(SubtitleAvailability.init).removeDuplicates()
+            .assign(to: &$subtitleAvailability)
         overlayState.$statusText.removeDuplicates().dropFirst().sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &cancellables)
@@ -119,7 +125,7 @@ final class AppModel: ObservableObject {
         await registry.register(qwenASR)
         await registry.register(qwenTranslation)
         appleSpeechSupportedLanguages = await AppleSpeechProvider.runtimeSupportedLanguages()
-        overlayCoordinator.show()
+        overlayCoordinator.applyPreferences()
         startTranslationUpdates()
         startPowerMonitoring()
         startCaptureEventMonitoring()
@@ -154,21 +160,16 @@ final class AppModel: ObservableObject {
             try await transition(to: .idle)
         }
         translationFallback = nil
-        await segmentStore.clear()
-        overlayState.clear()
 
         try await transition(to: .requestingPermission)
         try Task.checkCancellation()
         let microphoneMode = preferences.microphoneMode
         let boost = preferences.quietAudioBoost
         let speakers = preferences.speakerDiarization
-        overlayState.microphoneMode = microphoneMode
-        overlayCoordinator.applyPreferences()
         let microphoneAudio = microphoneMode.isEnabled
             ? try await microphoneCapture.start(boostQuietAudio: boost.applies(to: .microphone)) : nil
         try Task.checkCancellation()
         let audio = try await audioCapture.start(boostQuietAudio: boost.applies(to: .systemAudio))
-        overlayState.isListening = true
 
         let transcriptionConfiguration = try transcriptionConfiguration()
         let provider = try await registry.transcriptionProvider(
@@ -176,7 +177,6 @@ final class AppModel: ObservableObject {
             configuration: transcriptionConfiguration
         )
         try Task.checkCancellation()
-        await startSessionLoggingIfNeeded()
         try await transition(to: .preparingModels)
         activeTranscriptionProvider = provider
         try await provider.prepare(configuration: transcriptionConfiguration)
@@ -190,8 +190,16 @@ final class AppModel: ObservableObject {
         try Task.checkCancellation()
         try await prepareSelectedMLXTranslationIfNeeded()
         try Task.checkCancellation()
+        await startSessionLoggingIfNeeded()
+        await segmentStore.clear()
+        try Task.checkCancellation()
         try await transition(to: .running)
+        // The previous session stays available to save if startup fails or is cancelled.
+        overlayState.clear()
+        overlayState.microphoneMode = microphoneMode
+        overlayState.isListening = true
         overlayState.statusText = captureStatusText
+        overlayCoordinator.applyPreferences()
 
         startDiarization(speakers, microphoneEnabled: microphoneAudio != nil)
         transcriptionTask = consumeTranscripts(provider: provider, audio: audio, source: .systemAudio)
@@ -261,6 +269,14 @@ final class AppModel: ObservableObject {
         overlayCoordinator.resetFrames()
     }
 
+    func saveSubtitles(_ mode: SubtitleDisplayMode, chooseDestination: () async -> URL?) async throws {
+        guard !isSavingSubtitles, let snapshot = SubtitleExport(overlayState.visibleSegments, mode: mode) else { return }
+        isSavingSubtitles = true
+        defer { isSavingSubtitles = false }
+        guard let url = await chooseDestination() else { return }
+        try await sessionLogWriter.saveSnapshot(snapshot.text, to: url)
+    }
+
     func openAudioPrivacySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") {
             NSWorkspace.shared.open(url)
@@ -270,6 +286,18 @@ final class AppModel: ObservableObject {
     func openMicrophonePrivacySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    func setSessionLoggingEnabled(_ enabled: Bool) async {
+        if enabled, preferences.sessionLogDirectoryBookmark == nil {
+            chooseSessionLogDirectory()
+            return
+        }
+        preferences.sessionLoggingEnabled = enabled
+        if !enabled {
+            sessionLoggingError = nil
+            await stopSessionLogging()
         }
     }
 
@@ -400,7 +428,8 @@ final class AppModel: ObservableObject {
                 !$0.isFinal && $0.id == segment.id
             }) else { return }
             overlayState.segments = segments
-            if overlayState.detectedLanguage != segment.language {
+            if overlayState.detectedLanguage != segment.language,
+               overlayState.visibleSegments.contains(where: { $0.id == segment.id }) {
                 overlayState.detectedLanguage = segment.language
             }
             if overlayState.statusText != captureStatusText {
@@ -408,7 +437,7 @@ final class AppModel: ObservableObject {
             }
         }
         guard let segment = event.segment else { return }
-        if segment.isFinal {
+        if segment.isFinal, preferences.sessionLoggingEnabled {
             do {
                 try await sessionLogWriter.recordTranscript(
                     id: segment.id, text: segment.sourceText, audioSource: segment.audioSource
@@ -559,7 +588,7 @@ final class AppModel: ObservableObject {
                     if self.overlayState.statusText != self.captureStatusText {
                         self.overlayState.statusText = self.captureStatusText
                     }
-                    if isFinal {
+                    if isFinal, self.preferences.sessionLoggingEnabled {
                         do {
                             try await self.sessionLogWriter.recordTranslation(id: segmentID, text: text)
                         } catch {

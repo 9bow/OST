@@ -33,6 +33,10 @@ if [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-inpu
   echo "Main app source entitlements do not allow microphone input." >&2
   exit 1
 fi
+if [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.files.user-selected.read-write' "$MAIN_ENTITLEMENTS")" != "true" ]]; then
+  echo "Main app source entitlements do not allow saving to user-selected files." >&2
+  exit 1
+fi
 /usr/libexec/PlistBuddy -c 'Print :com.apple.security.network.client' "$XPC_ENTITLEMENTS" >/dev/null
 
 for key in \
@@ -82,6 +86,12 @@ fi
 
 if ! codesign -d --entitlements - "$APP" 2>&1 | /usr/bin/grep -Eq 'com.apple.security.device.audio-input'; then
   echo "Signed main app does not allow microphone input." >&2
+  exit 1
+fi
+if ! codesign -d --entitlements - --xml "$APP" 2>/dev/null \
+  | plutil -extract 'com\.apple\.security\.files\.user-selected\.read-write' raw - \
+  | /usr/bin/grep -qx true; then
+  echo "Signed main app does not allow saving to user-selected files." >&2
   exit 1
 fi
 plutil -extract NSMicrophoneUsageDescription raw "$APP/Contents/Info.plist" >/dev/null

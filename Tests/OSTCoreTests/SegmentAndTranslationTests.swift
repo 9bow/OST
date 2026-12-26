@@ -617,6 +617,8 @@ private func recognize(
     #expect(history.first?.sourceText == "Final 9000")
     #expect(history.suffix(2).allSatisfy { !$0.isFinal })
     #expect(history.last(where: \.isFinal)?.translatedText == "Latest")
+    #expect(SubtitleExport(history, mode: .sourceOnly)?.text == (9_000..<10_000).map { "Final \($0)\n" }.joined())
+    #expect(SubtitleExport(history, mode: .translationOnly)?.text == "Latest\n")
     await store.clear()
     #expect(await store.visibleSegments(limit: .max).isEmpty)
 }

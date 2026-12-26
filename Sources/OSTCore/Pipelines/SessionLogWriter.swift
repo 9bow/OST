@@ -67,16 +67,20 @@ public actor SessionLogWriter {
 
     public init() {}
 
-    @discardableResult
-    public func start(directory: URL, startedAt: Date = Date()) throws -> SessionLogURLs {
-        finish()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    public static func fileTimestamp(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = .current
         formatter.dateFormat = "yyyy-MM-dd-HH-mm-ss"
-        let timestamp = formatter.string(from: startedAt)
+        return formatter.string(from: date)
+    }
+
+    @discardableResult
+    public func start(directory: URL, startedAt: Date = Date()) throws -> SessionLogURLs {
+        finish()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let timestamp = Self.fileTimestamp(startedAt)
         let index = try SessionLogIndex()
         var prefix = timestamp
         while true {
@@ -108,6 +112,21 @@ public actor SessionLogWriter {
 
     public func recordTranslation(id: UUID, text: String) throws {
         try record(id: id, text: text, track: .translation, source: nil)
+    }
+
+    public func saveSnapshot(_ text: String, to destination: URL) throws {
+        // Replacing an active file would invalidate its correction offsets.
+        if let urls {
+            let keys: Set<URLResourceKey> = [.fileResourceIdentifierKey]
+            let target = try? destination.resourceValues(forKeys: keys).fileResourceIdentifier
+            for file in [urls.transcript, urls.translation] {
+                let active = try? file.resourceValues(forKeys: keys).fileResourceIdentifier
+                if destination.standardizedFileURL == file.standardizedFileURL || target?.isEqual(active) == true {
+                    throw CocoaError(.fileWriteFileExists)
+                }
+            }
+        }
+        try text.write(to: destination, atomically: true, encoding: .utf8)
     }
 
     public func finish() {
